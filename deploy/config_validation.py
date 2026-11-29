@@ -42,6 +42,19 @@ def origin(value: str) -> bool:
         return False
 
 
+def workspace_origin_template(value: str) -> bool:
+    if not value:
+        return True
+    if not re.fullmatch(
+        r"https?://\{node\}\.(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9-]+(?::[0-9]+)?", value
+    ):
+        return False
+    rendered = value.replace("{node}", "sample")
+    return origin(rendered) and (
+        value.startswith("https://") or urlsplit(rendered).hostname.endswith(".localhost")
+    )
+
+
 def public_url(value: str) -> bool:
     if not origin(value):
         return False

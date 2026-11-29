@@ -364,3 +364,26 @@ def test_tui_can_import_custom_source_before_database_entry(configured, tmp_path
     loaded = Store(fresh.path)
     assert loaded.doc["backend"]["environment"] == old.doc["backend"]["environment"]
     assert read(locations["backend"] / "config.yaml") == old.doc["backend"]
+
+
+def test_workspace_origin_roundtrip(configured):
+    store = configured("docker")
+    form = configure(store)
+    field = next(item for item in form.fields if item.key == "workspace_origin")
+    for invalid in (
+        "https://shared.example.org",
+        "http://{node}.outside.example.org",
+        "https://host.example.org/{node}",
+    ):
+        with pytest.raises(ValueError):
+            form.edit(field, invalid)
+    value = "https://{node}.work.example.org:9443"
+    form.edit(field, value)
+    form.save()
+    assert store.doc["backend"]["application"]["admin_workspace_origin"] == value
+    assert "admin_workspace_origin" not in store.doc["frontend"]["application"]
+    restored = configure(Store(store.path))
+    assert restored.get("workspace_origin") == value
+    restored.edit(next(item for item in restored.fields if item.key == "workspace_origin"), "")
+    restored.save()
+    assert "admin_workspace_origin" not in Store(store.path).doc["backend"]["application"]

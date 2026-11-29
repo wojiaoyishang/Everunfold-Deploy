@@ -22,6 +22,7 @@ from config_validation import (
     redis_url,
     token,
     valid_port,
+    workspace_origin_template,
 )
 from frontend_monitoring import (
     add_direct_metrics_fields,
@@ -538,6 +539,22 @@ def configure(store, mode=None):
                 ]
             )
         )
+    add(
+        "workspace_origin",
+        "远程后台工作区域名模板",
+        ba.get("admin_workspace_origin") or "",
+        group="节点控制台",
+        valid=workspace_origin_template,
+        hint="例如 https://{node}.workspace.example.com。将泛域名的 HTTPS 和 WebSocket 转发到后端，保留 Host。留空使用本机后台。",
+    )
+
+    def save_workspace_origin():
+        if template := value("workspace_origin"):
+            ba["admin_workspace_origin"] = template
+        else:
+            ba.pop("admin_workspace_origin", None)
+
+    setters.append(save_workspace_origin)
     frontend_console = fa["nodes_monitor"]
     add(
         "console_peers",

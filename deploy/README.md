@@ -82,3 +82,7 @@ uv run --locked pytest -q
 
 真实运行验收为可选的 `tests/test_live_runtime.py`：使用临时 PostgreSQL、Redis 和已构建的前端产物，验证空库初始化、自动配对、两端 ready、旧插件指纹恢复和幂等初始化。
 仅测试显式提供的临时实例，不连接用户生产服务。所需环境变量见该文件和 [交接状态](../docs/handoff/STATUS.md)。
+
+## 多前端后台切换
+
+在「节点控制台 → 远程后台工作区域名模板」中填写 `https://{node}.workspace.example.com`。将 `*.workspace.example.com` 的 DNS 和证书配置在反代上，HTTP 与 WebSocket 都转发至后端映射端口，保留 Host（含非默认端口）、路径和 Upgrade 头。前端与后端升级后，从任一前端后台的右上角选取目标节点。后端使用配对时登记的内部接收 URL 联系该节点。单前端部署可留空。

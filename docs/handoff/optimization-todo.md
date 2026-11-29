@@ -4,13 +4,13 @@
 
 ## 先修会卡住部署的问题
 
-- [ ] **DEP-01 · P0 · 修复全新原生实例第一次后台启动。** [start](../../deploy/operations.py#L798)在[创建用户 unit](../../deploy/operations.py#L628)之前无条件[执行 `systemctl --user stop`](../../deploy/operations.py#L698)，非零即中止。在可用的 WSL systemd 用户会话，确认测试 unit 的 `LoadState=not-found` 后，停止该不存在的 unit 实际返回 5。首次 `--native start`、`deploy`、`init-deploy` 的后台路径会在安装前中断；前台 `run` 不走这一步。
+- [ ] **DEP-01 · P0 · 原生首启已修，待真实双端就绪验收。** [stop](../../deploy/operations.py#L698)先检查本实例 `LoadState`；仅 `not-found` 跳过停止。WSL 真实临时用户服务已验证首次不存在、运行中停止和停止后重复调用；其他状态/总线错误仍失败。尚未用完整的业务构建实测首次后台启动。
   **验收：** 在隔离 Linux 用户会话，从无 unit 完成首次后台启动，两端 ready；再次启动只替换本实例。只把已确认的 unit 不存在视为无需停服；权限、用户总线或真实停止错误仍中止，不笼统忽略退出码。
-- [ ] **DEP-02 · P1 · 在同一把主配置锁内完成最终合并与写回。** [Store.save](../../deploy/storage.py#L192)持有 `config.lock`；[Store.render](../../deploy/storage.py#L210)调用它后已经释放该锁，随后取得两个运行配置的 `switch.lock`，又写一次主 YAML。若另一向导此时仅保存主配置，后一次写入可能覆盖刚保存的更改。单文件原子替换不能解决两个写入者之间的更新丢失；这是静态确认的竞争窗口，未操作真实配置复现。
+- [x] **DEP-02 · P1 · 在同一把主配置锁内完成最终合并与写回。** [Store](../../deploy/storage.py#L192)按主配置、后端、前端顺序加锁；先合并，再写主文档、运行文档和基线。[交错保存测试](../../tests/test_config.py)覆盖锁竞争后重试、备份及浏览器修改保留。
   **验收：** 用两个临时 Store 和可控同步点覆盖 `save` 与 `render` 交错：不同字段均保留，同字段明确冲突或要求重试，失败不轮换密钥。固定锁顺序；覆盖前端浏览器保存、备份及运行基线的一致性，不制造嵌套自锁。
-- [ ] **DEP-03 · P1 · 让向导复制出来的配对命令可直接执行。** [README](../../README.md#L99)和[导出结果弹窗](../../deploy/config_ui.py#L515)给出 `./setup.sh --connection-base64`；文件示例同样省略模式。[实际前端根入口](https://github.com/wojiaoyishang/Everunfold-Frontend/blob/0b9703e/setup.sh#L5)只接受 `--docker`、`--native` 或无参数交互。当前可用写法分别是 `./setup.sh --docker --connection-base64` 和 `./setup.sh --native --connection-base64`；文件导入同样先写模式。
+- [x] **DEP-03 · P1 · 让向导复制出来的配对命令可直接执行。** [README](../../README.md#L99)和[导出弹窗](../../deploy/config_ui.py#L513)按目标机器分别给出 Docker 和原生命令。已用实际前端根脚本验证四种参数分派，令牌不混入复制的命令或结果日志。
   **验收：** 统一 README、TUI 显示和复制文本；Docker/原生 × Base64/文件四种示例都通过真实根脚本的参数分派测试，粘贴值不进命令历史或普通日志。在两端 README 的部署入口区分「单机前后端用统一部署」与「独立节点用单端助手」，避免对同一实例混用两个助手。
-- [ ] **DEP-04 · P1 · 查看日志不占部署操作锁。** [CLI](../../deploy/main.py#L46)在 `operation.lock` 内执行 `docker logs --follow` 或 `journalctl -f`；只要窗口不关，另一个终端的 `start`、`stop` 等操作就拿不到锁。Docker 日志也直接用容器名，没有沿用已有的[实例归属检查](../../deploy/operations.py#L689)。
+- [x] **DEP-04 · P1 · 查看日志不占部署操作锁。** [CLI](../../deploy/main.py)在取操作锁前分派日志读取；Docker 复用[实例归属检查](../../deploy/operations.py#L689)，按已验证的容器 ID 跟随。已验证锁被占用时日志仍可执行、未创建容器时报错。
   **验收：** 跟随日志时另一个终端仍可正常执行部署操作；Docker 只读取已确认属于本实例的容器 ID，未启动或同名异实例给出明确信息。两个真正修改同一实例的操作仍互斥。
 - [ ] **DEP-05 · P1 · 区分「正在运行的候选」和「最后一次就绪的版本」。** 后台 [start](../../deploy/operations.py#L838)先写 `active.yaml` 再等两端 ready；超时后该值保留，而[插件热更新](../../deploy/operations.py#L407)又用它选择运行版本。旧服务也在配置渲染、配对前就被停掉。现在既不能由 `active.yaml` 推断版本健康，也不能把留在磁盘的旧版本当作仍在运行。
   **验收：** 可只读检查的镜像、产物、配置冲突和依赖先于停服；必须停服的配对/迁移仍保留边界。测试「候选启动但未 ready」「超时后恢复」「手动回到兼容旧产物」三条路径；状态能分清运行、待验、上次就绪，插件操作核对实际运行宿主。已有库不自动迁移或回滚，不承诺无停机切换。

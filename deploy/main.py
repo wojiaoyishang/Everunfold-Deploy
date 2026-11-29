@@ -12,7 +12,7 @@ from operations import (
     build_frontend_plugins,
     docker_probe,
     ensure_native_service,
-    execute,
+    follow_logs,
     hot_update_frontend,
     layout_for,
     probe_document,
@@ -22,7 +22,6 @@ from operations import (
     start,
     stop,
     trigger_sync,
-    unit_name,
     update_sources,
 )
 from storage import Store, lock, read
@@ -41,6 +40,9 @@ def perform(store, action):
         return
     if action == "sync":
         trigger_sync(store)
+        return
+    if action == "logs":
+        follow_logs(store)
         return
     d = store.doc["deployment"]
     with lock(store.var / "operation.lock"):
@@ -62,12 +64,6 @@ def perform(store, action):
             return
         if action == "stop":
             stop(store)
-            return
-        if action == "logs":
-            if d["mode"] == "docker":
-                execute(["docker", "logs", "--tail", "100", "--follow", d["container"]])
-            else:
-                execute(["journalctl", "--user", "-u", unit_name(store), "-n", "100", "-f"])
             return
         if action in {"build", "deploy", "init-deploy"}:
             if d["mode"] == "native" and action != "build":

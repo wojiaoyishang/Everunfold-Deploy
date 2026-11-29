@@ -697,12 +697,27 @@ def deployment_container(store):
 
 def stop(store):
     if store.doc["deployment"]["mode"] == "native":
-        execute(["systemctl", "--user", "stop", unit_name(store)])
+        unit = unit_name(store)
+        state = execute(
+            ["systemctl", "--user", "show", "--property=LoadState", "--value", unit], capture=True
+        )
+        if state != "not-found":
+            execute(["systemctl", "--user", "stop", unit])
     elif (existing := deployment_container(store)) is not None:
         # Operate on the verified ID so a replacement using the same name cannot
         # bypass the ownership check between inspect and stop/remove.
         execute(["docker", "stop", "--time", "40", existing["Id"]])
         execute(["docker", "rm", existing["Id"]])
+
+
+def follow_logs(store):
+    if store.doc["deployment"]["mode"] == "native":
+        execute(["journalctl", "--user", "-u", unit_name(store), "-n", "100", "-f"])
+    else:
+        existing = deployment_container(store)
+        if existing is None:
+            raise ValueError("此部署没有可查看日志的容器，请先启动。")
+        execute(["docker", "logs", "--tail", "100", "--follow", existing["Id"]])
 
 
 def trigger_sync(store):

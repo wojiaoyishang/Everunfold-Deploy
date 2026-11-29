@@ -96,7 +96,7 @@ Docker 模式在本部署的运行容器内执行。原生前台模式可在另�
 
 1. 在运行中的部署打开「导出外部前端配对」，输入新前端的独立节点 ID 和后端 Worker 可达的接收器根地址。使用 HTTPS，可信私网 HTTP 需要显式勾选。首次使用此功能前，请更新后端并构建启动一次。
 2. 导出后选择「启动已构建版本」应用新的后端令牌，再到后端 `/_nodes` 登记并启用该节点。已配对节点可只填节点 ID 重新导出同一对令牌。
-3. 在目标前端运行 `./setup.sh --connection-base64` 并粘贴编码。原生前端在参数前加 `--native`。填写前端可达的后端内部地址，并在两端分别放行实际直连来源 IP/CIDR。
+3. 在目标前端按其部署方式运行 `./setup.sh --docker --connection-base64` 或 `./setup.sh --native --connection-base64`，再在不回显的提示处粘贴编码，不把令牌放进命令行。填写前端可达的后端内部地址，并在两端分别放行实际直连来源 IP/CIDR。
 
 已配对并启用的前端可直接从后台右上角切换。入口前端复用已有的后端连接，后端通过目标节点的内部接收地址转发；浏览器无需访问该地址，也不需要配置工作区域名。旧版本升级见[多前端后台切换](deploy/README.md#多前端后台切换)。
 
@@ -107,7 +107,7 @@ Docker 模式在本部署的运行容器内执行。原生前台模式可在另�
   --receiver https://receiver.example.com --output /安全目录/web-remote.json
 ```
 
-在目标前端运行 `./setup.sh --connection-file /安全目录/web-remote.json` 导入。省略 `--output` 时，命令向标准输出写入 Base64。两种格式都含该节点的双向令牌、后端发布 URL 和数据库来源 UUID，请通过私密渠道传输。
+在目标前端运行 `./setup.sh --docker --connection-file /安全目录/web-remote.json` 或 `./setup.sh --native --connection-file /安全目录/web-remote.json` 导入。省略 `--output` 时，导出命令向标准输出写入 Base64。两种格式都含该节点的双向令牌、后端发布 URL 和数据库来源 UUID，请通过私密渠道传输。
 
 ## 节点连接配置保存位置
 

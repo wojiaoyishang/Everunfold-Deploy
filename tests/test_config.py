@@ -126,6 +126,40 @@ def test_concurrent_setup_edits_merge_or_conflict(configured):
         a.save()
 
 
+def test_render_holds_master_lock_until_runtime_and_baseline_are_written(configured, monkeypatch):
+    import storage
+
+    store = configured()
+    store.render()
+    other = Store(store.path)
+    other.doc["deployment"]["build_workers"] = "4"
+    store.doc["deployment"]["build_memory"] = "4096"
+    browser = read(store.path_for("frontend"))
+    browser["application"]["PUBLIC_SITE_URL"] = "https://browser.example.test"
+    write(store.path_for("frontend"), browser)
+    before = read(store.path)
+    writes = []
+
+    def interleave(path, value):
+        if path in (store.path, store.path_for("frontend"), store.baseline_path):
+            with pytest.raises(ValueError, match="另一个 setup"):
+                other.save()
+            writes.append(path)
+        write(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "write", interleave)
+        store.render()
+    assert writes == [store.path, store.path_for("frontend"), store.baseline_path]
+    assert read(store.path.with_suffix(".yaml.bak")) == before
+    assert read(store.baseline_path)["frontend"] == browser
+    other.save()
+    merged = read(store.path)
+    assert merged["deployment"]["build_workers"] == "4"
+    assert merged["deployment"]["build_memory"] == "4096"
+    assert merged["frontend"] == browser
+
+
 def test_missing_master_cannot_regenerate_existing_instance_keys(configured):
     store = configured()
     store.render()

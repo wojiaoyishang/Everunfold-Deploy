@@ -2,6 +2,10 @@
 
 更新时间为 2026-11-29。
 
+## 原生首启、配置并发与配对修复
+
+`stop` 仅对已确认不存在的本实例 unit 跳过；跟随日志不持有操作锁，Docker 按验证过归属的 ID 读取。`render` 与 `save` 在同一把主锁内合并及发布。配对弹窗分别复制目标 Docker/原生命令，不把 Base64 放进命令行。WSL 锁定环境下 `EVERUNFOLD_TEST_USER_SYSTEMD=1 python -m pytest -q`：80 通过、2 环境跳过；实际临时 systemd unit 启停与四种前端导入选项的参数分派均已验证。未在生产部署，完整双端首次后台就绪仍待验收。勾选状态见[部署 Todo](optimization-todo.md)。
+
 ## 2026-11-29 部署程序审计
 
 [独立部署优化 Todo](optimization-todo.md)记录 DEP-01 至 DEP-09。优先处理首次 systemd 启动、配置保存并发窗口及导出给独立前端的配对命令。锁定的 WSL 测试 73 项通过、2 项环境跳过；另外核实了缺失 unit 和无模式导入命令的退出码。此轮只改文档，未连接生产服务，未将 Docker 命令检查计为容器验收。

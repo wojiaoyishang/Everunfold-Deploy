@@ -132,6 +132,9 @@ def test_pairing_view_and_export_stay_out_of_results_log(configured):
             assert exported == [("web-remote", "https://web.example.test", False)]
             assert isinstance(app.screen, CopyText)
             assert app.screen.encoded == "encoded-pairing-result"
+            assert app.screen.command == "./setup.sh --docker --connection-base64"
+            assert app.screen.native_command == "./setup.sh --native --connection-base64"
+            assert app.screen.native_command in app.screen.text
             await pilot.press("escape")
             log = "\n".join(app.query_one("#checks").transcript)
             assert all(config.get(key) not in log for key in ("inbound", "outbound"))

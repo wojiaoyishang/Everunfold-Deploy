@@ -191,25 +191,36 @@ class Store:
 
     def save(self):
         with lock(self.var / "config.lock"):
-            latest = read(self.path)
-            pending = without_workspace_template(self.doc)
-            if self.original:
-                pending = merge(self.original, pending, without_workspace_template(latest))
-            elif latest:
-                raise ValueError("配置已由其他进程创建，请重新打开向导。")
-            if pending is not self.doc:
-                replace_tree(self.doc, pending)
-            self.import_runtime()
-            if self.path.exists() and latest != self.doc:
-                write(self.path.with_suffix(self.path.suffix + ".bak"), latest)
-            write(self.path, self.doc)
-            if self.runtime_base:
-                write(self.baseline_path, self.runtime_base)
-            self.original = copy.deepcopy(self.doc)
+            self._save_locked(render=False)
+
+    def _save_locked(self, *, render):
+        latest = read(self.path)
+        pending = without_workspace_template(self.doc)
+        if self.original:
+            pending = merge(self.original, pending, without_workspace_template(latest))
+        elif latest:
+            raise ValueError("配置已由其他进程创建，请重新打开向导。")
+        if pending is not self.doc:
+            replace_tree(self.doc, pending)
+        self.import_runtime()
+        if self.path.exists() and latest != self.doc:
+            write(self.path.with_suffix(self.path.suffix + ".bak"), latest)
+        write(self.path, self.doc)
+        if render:
+            for role in ("backend", "frontend"):
+                write(self.path_for(role), self.doc[role])
+            self.runtime_base = {r: copy.deepcopy(self.doc[r]) for r in ("backend", "frontend")}
+        if self.runtime_base:
+            write(self.baseline_path, self.runtime_base)
+        self.original = copy.deepcopy(self.doc)
 
     def render(self):
-        self.save()
-        # Match the frontend's cross-process switch lock (atomic replace needs directory RW).
+        # All writers take the master lock first; browsers use only their own switch lock.
+        with lock(self.var / "config.lock"), self._runtime_switch_locks():
+            self._save_locked(render=True)
+
+    @contextmanager
+    def _runtime_switch_locks(self):
         locks = []
         try:
             for role in ("backend", "frontend"):
@@ -221,13 +232,7 @@ class Store:
                 except FileExistsError:
                     raise ValueError(f"{role} 浏览器正在保存配置，请稍后再试。") from None
                 locks.append((descriptor, guard))
-            self.import_runtime()
-            write(self.path, self.doc)
-            for role in ("backend", "frontend"):
-                write(self.path_for(role), self.doc[role])
-            write(self.baseline_path, {r: self.doc[r] for r in ("backend", "frontend")})
-            self.runtime_base = {r: copy.deepcopy(self.doc[r]) for r in ("backend", "frontend")}
-            self.original = copy.deepcopy(self.doc)
+            yield
         finally:
             for descriptor, guard in locks:
                 os.close(descriptor)

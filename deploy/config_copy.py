@@ -36,8 +36,11 @@ class ResultsLog(RichLog):
 
 
 class CopyText(ModalScreen[None]):
-    def __init__(self, title: str, text: str, command: str = "", encoded: str = "") -> None:
+    def __init__(
+        self, title: str, text: str, command: str = "", encoded: str = "", *, native_command=""
+    ) -> None:
         super().__init__()
+        self.native_command = native_command
         self.heading, self.text, self.command, self.encoded = (
             title,
             text,
@@ -59,7 +62,11 @@ class CopyText(ModalScreen[None]):
                 else:
                     yield Button("复制全部", id="copy-all", variant="primary")
                 if self.command:
-                    yield Button("复制导入命令", id="copy-command")
+                    yield Button(
+                        "Docker 命令" if self.native_command else "复制导入命令", id="copy-command"
+                    )
+                if self.native_command:
+                    yield Button("原生命令", id="copy-native")
                 yield Button("终端复制", id="terminal-copy")
                 yield Button("返回", id="copy-close")
 
@@ -79,7 +86,9 @@ class CopyText(ModalScreen[None]):
                     input("请使用终端选择并复制文字；按回车返回配置界面。")
         else:
             self.app.copy_to_clipboard(
-                self.command
+                self.native_command
+                if event.button.id == "copy-native"
+                else self.command
                 if event.button.id == "copy-command"
                 else self.encoded
                 if event.button.id == "copy-base64"

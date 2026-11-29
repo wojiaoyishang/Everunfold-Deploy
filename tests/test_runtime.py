@@ -10,6 +10,73 @@ import runtime
 from storage import read, write
 
 
+@pytest.mark.parametrize("state", ["not-found", "loaded", "masked"])
+def test_native_stop_skips_only_confirmed_absence(configured, monkeypatch, state):
+    store = configured("native")
+    unit = operations.unit_name(store)
+    calls = []
+
+    def execute(args, *, capture=False):
+        calls.append(args)
+        if capture:
+            return state
+        raise ValueError("stop failed")
+
+    monkeypatch.setattr(operations, "execute", execute)
+    show = ["systemctl", "--user", "show", "--property=LoadState", "--value", unit]
+    if state == "not-found":
+        operations.stop(store)
+        assert calls == [show]
+    else:
+        with pytest.raises(ValueError, match="stop failed"):
+            operations.stop(store)
+        assert calls == [show, ["systemctl", "--user", "stop", unit]]
+
+
+def test_native_stop_preserves_user_bus_failure(configured, monkeypatch):
+    def unavailable(args, *, capture):
+        raise ValueError("bus unavailable")
+
+    monkeypatch.setattr(operations, "execute", unavailable)
+    with pytest.raises(ValueError, match="bus unavailable"):
+        operations.stop(configured("native"))
+
+
+@pytest.mark.skipif(os.getenv("EVERUNFOLD_TEST_USER_SYSTEMD") != "1", reason="needs user systemd")
+def test_native_stop_on_real_disposable_unit(configured):
+    store = configured("native")
+    unit = operations.unit_name(store)
+    show = ["systemctl", "--user", "show", "--property=LoadState", "--value", unit]
+    assert operations.execute(show, capture=True) == "not-found"
+    operations.stop(store)
+    subprocess.run(
+        ["systemd-run", "--user", "--collect", "--unit", unit, "sleep", "90"], check=True
+    )
+    try:
+        assert operations.execute(show, capture=True) == "loaded"
+        operations.stop(store)
+        assert subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode
+    finally:
+        operations.stop(store)
+
+
+def test_logs_can_follow_while_operation_is_locked(configured, monkeypatch):
+    from main import perform
+    from storage import lock
+
+    store = configured("docker")
+    calls = []
+    monkeypatch.setattr(operations, "deployment_container", lambda _: {"Id": "verified-id"})
+    monkeypatch.setattr(operations, "execute", calls.append)
+    with lock(store.var / "operation.lock"):
+        perform(store, "logs")
+    assert calls == [["docker", "logs", "--tail", "100", "--follow", "verified-id"]]
+    monkeypatch.setattr(operations, "deployment_container", lambda _: None)
+    with pytest.raises(ValueError, match="没有可查看"):
+        perform(store, "logs")
+    assert len(calls) == 1
+
+
 def test_docker_attaches_extra_network_before_start(monkeypatch):
     calls = []
 

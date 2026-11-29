@@ -6,7 +6,7 @@ import io
 import os
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
-from config_copy import CopyText, ResultsLog
+from config_copy import CopyText, ResultsLog, frontend_base64_import_command
 from config_model import Check, Configuration, Field
 from rich.text import Text
 from textual import work
@@ -510,12 +510,15 @@ class SetupApp(App[int]):
                 return
             self.notify("正在从后端导出配对。")
             encoded = await export(*values)
+            docker = frontend_base64_import_command(False)
+            native = frontend_base64_import_command(True)
             self.push_screen(
                 CopyText(
-                    "外部前端配对 · 在目标前端运行 ./setup.sh --connection-base64",
+                    "外部前端配对 · 按目标前端的部署方式运行，再粘贴 Base64",
+                    f"Docker：{docker}\n原生：{native}\n\n{encoded}",
+                    docker,
                     encoded,
-                    "./setup.sh --connection-base64",
-                    encoded,
+                    native_command=native,
                 )
             )
         except ValueError as error:

@@ -545,7 +545,11 @@ def configure(store, mode=None):
         ba.get("admin_workspace_origin") or "",
         group="节点控制台",
         valid=workspace_origin_template,
-        hint="例如 https://{node}.workspace.example.com。将泛域名的 HTTPS 和 WebSocket 转发到后端，保留 Host。留空使用本机后台。",
+        hint=(
+            "例如 https://{node}.workspace.example.com。这是部署默认值。"
+            "后台「节点状态与维护」和后端 /_nodes 可覆盖。"
+            "将泛域名转发到后端并保留 Host。"
+        ),
     )
 
     def save_workspace_origin():

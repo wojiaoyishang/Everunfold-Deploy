@@ -85,4 +85,4 @@ uv run --locked pytest -q
 
 ## 多前端后台切换
 
-在「节点控制台 → 远程后台工作区域名模板」中填写 `https://{node}.workspace.example.com`。将 `*.workspace.example.com` 的 DNS 和证书配置在反代上，HTTP 与 WebSocket 都转发至后端映射端口，保留 Host（含非默认端口）、路径和 Upgrade 头。前端与后端升级后，从任一前端后台的右上角选取目标节点。后端使用配对时登记的内部接收 URL 联系该节点。单前端部署可留空。
+后台「设置 → 节点状态与维护」和后端 `/_nodes` 共用在线配置。可选用部署默认值、自定义模板或停用。部署助手「节点控制台」提供默认值，例如 `https://{node}.workspace.example.com`。将 `*.workspace.example.com` 的 DNS 和证书配置在反代上，HTTP 与 WebSocket 都转发至后端映射端口，保留 Host（含非默认端口）、路径和 Upgrade 头。前端与后端升级后，从任一前端后台的右上角选取目标节点。后端使用配对时登记的内部接收 URL 联系该节点。单前端部署可留空。

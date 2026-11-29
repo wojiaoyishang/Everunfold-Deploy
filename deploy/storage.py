@@ -119,6 +119,19 @@ def replace_tree(target, value):
             target[key] = copy.deepcopy(item)
 
 
+def without_workspace_template(doc):
+    """Ignore the retired backend setting on every merge input; keep raw backups intact."""
+    standalone = doc.get("component") == "backend"
+    backend = doc if standalone else doc.get("backend")
+    app = backend.get("application") if isinstance(backend, dict) else None
+    if not isinstance(app, dict) or "admin_workspace_origin" not in app:
+        return doc
+    app = app.copy()
+    del app["admin_workspace_origin"]
+    backend = {**backend, "application": app}
+    return backend if standalone else {**doc, "backend": backend}
+
+
 class Store:
     def __init__(self, path=None):
         selected = path if path is not None else os.environ.get("CONFIG_FILE", ROOT / "config.yaml")
@@ -129,8 +142,8 @@ class Store:
         self.var = self.root / "var"
         self.runtime = self.var / "runtime"
         self.baseline_path = self.runtime / "baseline.yaml"
-        self.runtime_base = read(self.baseline_path)
-        self.original = read(self.path)
+        self.runtime_base = without_workspace_template(read(self.baseline_path))
+        self.original = without_workspace_template(read(self.path))
         if not self.original and self.runtime_base:
             raise ValueError(
                 "统一配置缺失，但已有运行配置。请恢复 config.yaml/.bak；新实例须使用独立目录，避免重新生成原站点密钥。"
@@ -170,7 +183,7 @@ class Store:
         baseline = self.runtime_base
         observed = copy.deepcopy(baseline)
         for role in ("backend", "frontend"):
-            current = read(self.path_for(role))
+            current = without_workspace_template(read(self.path_for(role)))
             if current and role in baseline:
                 replace_tree(self.doc[role], merge(baseline[role], self.doc[role], current, role))
                 observed[role] = current
@@ -179,10 +192,13 @@ class Store:
     def save(self):
         with lock(self.var / "config.lock"):
             latest = read(self.path)
+            pending = without_workspace_template(self.doc)
             if self.original:
-                replace_tree(self.doc, merge(self.original, self.doc, latest))
+                pending = merge(self.original, pending, without_workspace_template(latest))
             elif latest:
                 raise ValueError("配置已由其他进程创建，请重新打开向导。")
+            if pending is not self.doc:
+                replace_tree(self.doc, pending)
             self.import_runtime()
             if self.path.exists() and latest != self.doc:
                 write(self.path.with_suffix(self.path.suffix + ".bak"), latest)

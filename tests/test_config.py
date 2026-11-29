@@ -1,6 +1,7 @@
 import copy
 import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -349,6 +350,7 @@ def test_pair_refuses_foreign_node_token_and_epoch(configured):
 
 def test_tui_can_import_custom_source_before_database_entry(configured, tmp_path):
     old = configured()
+    old.doc["backend"]["application"]["admin_workspace_origin"] = "obsolete"
     locations = {}
     for role in ("backend", "frontend"):
         locations[role] = tmp_path / ("original-" + role)
@@ -363,27 +365,78 @@ def test_tui_can_import_custom_source_before_database_entry(configured, tmp_path
     form.import_existing()
     loaded = Store(fresh.path)
     assert loaded.doc["backend"]["environment"] == old.doc["backend"]["environment"]
+    assert "admin_workspace_origin" not in read(fresh.path)["backend"]["application"]
     assert read(locations["backend"] / "config.yaml") == old.doc["backend"]
 
 
-def test_workspace_origin_roundtrip(configured):
-    store = configured("docker")
+@pytest.mark.parametrize("mode", ["docker", "native"])
+def test_workspace_uses_existing_internal_listeners(configured, mode):
+    store = configured(mode)
     form = configure(store)
-    field = next(item for item in form.fields if item.key == "workspace_origin")
-    for invalid in (
-        "https://shared.example.org",
-        "http://{node}.outside.example.org",
-        "https://host.example.org/{node}",
-    ):
-        with pytest.raises(ValueError):
-            form.edit(field, invalid)
-    value = "https://{node}.work.example.org:9443"
-    form.edit(field, value)
+    assert "workspace_origin" not in {field.key for field in form.fields}
+    for key, port in (("backend_listen", "8101"), ("frontend_listen", "3101")):
+        form.edit(next(field for field in form.fields if field.key == key), port)
     form.save()
-    assert store.doc["backend"]["application"]["admin_workspace_origin"] == value
-    assert "admin_workspace_origin" not in store.doc["frontend"]["application"]
-    restored = configure(Store(store.path))
-    assert restored.get("workspace_origin") == value
-    restored.edit(next(item for item in restored.fields if item.key == "workspace_origin"), "")
-    restored.save()
-    assert "admin_workspace_origin" not in Store(store.path).doc["backend"]["application"]
+    store.render()
+    assert "admin_workspace_origin" not in read(store.path_for("backend"))["application"]
+    assert read(store.path_for("frontend"))["application"]["backend"]["base_url"] == (
+        "http://127.0.0.1:8101"
+    )
+    assert read(store.path_for("backend"))["assistant"]["receiver"] == "http://127.0.0.1:3101"
+
+
+def test_retired_workspace_template_is_not_merged_back(configured):
+    store = configured()
+    store.render()
+    original = copy.deepcopy(store.doc)
+    key = "admin_workspace_origin"
+    master, baseline, running = (
+        read(store.path),
+        read(store.baseline_path),
+        read(store.path_for("backend")),
+    )
+    master["backend"]["application"][key] = "legacy master"
+    baseline["backend"]["application"][key] = "legacy baseline"
+    running["application"][key] = "legacy runtime"
+    running["application"]["internal_auth"]["allowed_peer_ips"].append("192.0.2.2")
+    write(store.path, master)
+    write(store.baseline_path, baseline)
+    write(store.path_for("backend"), running)
+
+    reopened = Store(store.path)
+    assert key not in reopened.doc["backend"]["application"]
+    assert read(store.path) == master  # Opening the wizard is read-only.
+    master["backend"]["application"][key] = "concurrent legacy edit"
+    write(store.path, master)
+    reopened.save()
+    assert read(store.path.with_suffix(".yaml.bak")) == master
+    assert read(store.path_for("backend")) == running  # Only render replaces live files.
+    assert key not in read(store.baseline_path)["backend"]["application"]
+    original["backend"]["application"]["internal_auth"]["allowed_peer_ips"].append("192.0.2.2")
+    for _ in range(2):
+        Store(store.path).render()
+        assert read(store.path) == original
+        assert read(store.path_for("backend")) == original["backend"]
+        assert read(store.path_for("frontend")) == original["frontend"]
+
+
+def test_cli_import_ignores_template_without_modifying_source(configured, tmp_path):
+    store = configured()
+    legacy = copy.deepcopy(store.doc["backend"])
+    legacy["application"]["admin_workspace_origin"] = "https://{node}.old.example"
+    source, destination = tmp_path / "standalone", tmp_path / "imported/config.yaml"
+    write(source / "config.yaml", legacy)
+    subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).resolve().parents[1] / "deploy/main.py"),
+            "import",
+            "--backend-source",
+            str(source),
+        ],
+        env={**os.environ, "CONFIG_FILE": str(destination)},
+        check=True,
+        capture_output=True,
+    )
+    assert read(destination)["backend"] == store.doc["backend"]
+    assert read(source / "config.yaml") == legacy

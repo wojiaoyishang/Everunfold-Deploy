@@ -6,7 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from configure import configure, defaults, imported
+from config_actions import DEPLOYMENT_ACTIONS, SAVED_ACTIONS
+from configure import configure, defaults
 from operations import (
     build,
     build_frontend_plugins,
@@ -31,7 +32,6 @@ PLUGIN_ACTIONS = {
     "build-plugins": build_frontend_plugins,
     "hot-update-frontend": hot_update_frontend,
 }
-SAVED_ACTIONS = {"sync", "restart", "update-backend", *PLUGIN_ACTIONS}
 
 
 def perform(store, action):
@@ -121,22 +121,11 @@ def main():
         choices=(
             "configure",
             "import",
-            "pull",
-            "build",
-            "rebuild-frontend",
-            "update-backend",
-            *PLUGIN_ACTIONS,
-            "deploy",
-            "init-deploy",
-            "start",
-            "restart",
+            *DEPLOYMENT_ACTIONS,
             "run",
             "stop",
             "logs",
             "check",
-            "sync",
-            "init-db",
-            "migrate",
             "export-node",
         ),
     )
@@ -170,7 +159,6 @@ def main():
             print(encoded)
         return
     store = Store()
-    defaults(store, mode)
     if args.action == "import":
         if store.path.exists():
             raise ValueError(
@@ -180,13 +168,14 @@ def main():
             source = getattr(args, role + "_source")
             if source:
                 store.doc["deployment"][role + "_source"] = str(source.expanduser().resolve())
-            if imported(store, role, store.doc["deployment"][role + "_source"]):
-                print(f"已读取 {role} 原有配置和密钥。")
+        for role in defaults(store, mode, require_import=True):
+            print(f"已读取 {role} 原有配置和密钥。")
         store.save()
         print(f"导入成功：{store.path}。请运行 ./setup.sh 核对目录并保存。")
         return
     if args.backend_source or args.frontend_source:
         parser.error("源码参数仅用于 import；其他操作请在向导中设置保存位置。")
+    defaults(store, mode)
     if args.action != "configure":
         if not store.path.exists():
             raise ValueError("请先运行 ./setup.sh 完成配置并保存。")
@@ -204,21 +193,6 @@ def main():
         raise ValueError("交互向导需要终端；自动化可使用 build / deploy / check 等子命令。")
     from config_ui import run
 
-    actions = {
-        20: "build",
-        21: "deploy",
-        22: "init-deploy",
-        23: "rebuild-frontend",
-        24: "restart",
-        25: "start",
-        26: "build-plugins",
-        27: "hot-update-frontend",
-        28: "update-backend",
-        30: "init-db",
-        31: "migrate",
-        32: "sync",
-        40: "pull",
-    }
     notice = ""
     form = None
     while True:
@@ -227,16 +201,15 @@ def main():
         if notice:
             form.notice = notice
             notice = ""
-        result = run(form)
-        if result == 33:
+        action = run(form)
+        if action == "import-existing":
             store = Store()
             mode = None
             notice = "原配置导入成功；请核对数据目录、发布 URL 和凭据，再保存或部署。"
             form = None
             continue
-        if result not in actions:
+        if action is None:
             return
-        action = actions[result]
         print(f"\nEverunfold · {action} · {store.path}", flush=True)
         try:
             target = store

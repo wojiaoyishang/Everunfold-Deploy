@@ -9,7 +9,7 @@ import pytest
 from configure import configure
 from pair import PairingError, validate_connection
 from runtime import commands, environment
-from storage import Store, read, write
+from storage import Store, component, read, write
 
 
 def test_combined_settings_and_data(configured):
@@ -509,3 +509,46 @@ def test_cli_import_ignores_template_without_modifying_source(configured, tmp_pa
     )
     assert read(destination)["backend"] == store.doc["backend"]
     assert read(source / "config.yaml") == legacy
+
+
+def test_import_rejects_invalid_second_component_before_replacing_credentials(configured, tmp_path):
+    store = configured()
+    original = copy.deepcopy(store.doc)
+    sources = {role: tmp_path / role for role in ("backend", "frontend")}
+    backend = copy.deepcopy(original["backend"])
+    backend["environment"]["EXAMPLE"] = "imported"
+    write(sources["backend"] / "config.yaml", backend)
+    frontend = copy.deepcopy(original["frontend"])
+    frontend["environment"]["EXAMPLE"] = 123
+    write(sources["frontend"] / "config.yaml", frontend)
+    with pytest.raises(ValueError, match="frontend environment"):
+        store.import_sources(sources)
+    assert store.doc == original
+    assert read(store.path) == original
+
+
+def test_cli_import_does_not_read_overridden_default_source(tmp_path, monkeypatch):
+    import main
+
+    config = tmp_path / "Deploy/config.yaml"
+    monkeypatch.setenv("CONFIG_FILE", str(config))
+    default = tmp_path / "Everunfold-Backend/config.yaml"
+    write(default, {"component": "invalid"})
+    source = tmp_path / "explicit-source"
+    backend = component("backend")
+    backend["environment"]["EXAMPLE"] = "selected"
+    write(source / "config.yaml", backend)
+    monkeypatch.setattr(sys, "argv", ["setup.sh", "import", "--backend-source", str(source)])
+    main.main()
+    assert Store(config).doc["backend"] == backend
+
+
+def test_cli_import_with_no_source_configuration_leaves_new_instance_empty(tmp_path, monkeypatch):
+    import main
+
+    config = tmp_path / "Deploy/config.yaml"
+    monkeypatch.setenv("CONFIG_FILE", str(config))
+    monkeypatch.setattr(sys, "argv", ["setup.sh", "import"])
+    with pytest.raises(ValueError, match="两个源码目录均未找到 config.yaml"):
+        main.main()
+    assert not config.exists()

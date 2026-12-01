@@ -13,10 +13,16 @@ class PairingError(ValueError):
 
 
 def selected_connection(doc):
-    if "connection_profiles" in doc:
-        profiles = doc["connection_profiles"]
-        return profiles["profiles"][profiles["active"]]
-    return doc["application"]
+    if "connection_profiles" not in doc:
+        return doc["application"]
+    profiles = doc["connection_profiles"]
+    try:
+        selected = profiles["profiles"][profiles["active"]]
+    except (KeyError, TypeError):
+        selected = None
+    if not isinstance(selected, dict):
+        raise PairingError("前端当前连接配置无效，请先在节点页选择有效的连接。")
+    return selected
 
 
 def validate_connection(doc, node, target, backend_env, epoch, current_binding=None):
@@ -42,18 +48,42 @@ def validate_connection(doc, node, target, backend_env, epoch, current_binding=N
         raise PairingError(
             "数据库来源 UUID 与前端已有配置不同；请核对是否连接了错误数据库，勿覆盖原有快照。"
         )
+    return selected
+
+
+async def enable_node(session, settings, directory, node):
+    previous = directory.entries.get(node)
+    if previous is not None and previous.enabled:
+        return
+    from app.modules.settings.node_registry import NodeRegistration
+    from app.modules.settings.nodes_schemas import NodeChange
+
+    try:
+        from app.modules.settings.node_management import manage_node
+    except ModuleNotFoundError as error:
+        if error.name != "app.modules.settings.node_management":
+            raise
+        # Older backend releases placed the node mutation service inside the console.
+        from app.plugins.nodes_monitor.management import manage_node
+    await manage_node(
+        session,
+        settings,
+        NodeChange(
+            action="add" if previous is None else "edit",
+            node_id=node,
+            expected_revision=directory.revision,
+            registration=NodeRegistration(enabled=True),
+        ),
+    )
 
 
 async def pair_locked(frontend_path):
     from app.core.config import load_settings
     from app.core.database import Database
     from app.modules.settings.node_registry import (
-        NodeRegistration,
         registry_directory,
         registry_record,
     )
-    from app.modules.settings.nodes_schemas import NodeChange
-    from app.plugins.nodes_monitor.management import manage_node
     from sqlalchemy import text
     from tools.import_frontend_nodes import BindingConflict
     from tools.import_frontend_nodes import run as import_nodes
@@ -80,7 +110,7 @@ async def pair_locked(frontend_path):
         backend_env = {**read(os.environ["CONFIG_FILE"])["environment"], **os.environ}
         existing = registry_directory(record) if record is not None else None
         current_binding = existing.bindings.get(node) if existing else None
-        validate_connection(doc, node, target, backend_env, epoch, current_binding)
+        selected = validate_connection(doc, node, target, backend_env, epoch, current_binding)
         if record is None:
             await import_nodes(False)
         # Register deployment defaults a single time. An existing binding with the same
@@ -94,20 +124,8 @@ async def pair_locked(frontend_path):
             raise PairingError("本机节点 ID 已登记为另一组令牌引用，请核对本机配对。") from None
         async with database.session() as session:
             directory = registry_directory(await registry_record(session))
-            previous = directory.entries.get(node)
-            if previous is None or not previous.enabled:
-                await manage_node(
-                    session,
-                    settings,
-                    NodeChange(
-                        action="add" if previous is None else "edit",
-                        node_id=node,
-                        expected_revision=directory.revision,
-                        registration=NodeRegistration(enabled=True),
-                    ),
-                )
+            await enable_node(session, settings, directory, node)
             current = directory.bindings[node]
-            selected = selected_connection(doc)["backend"]
             for direction, field in (
                 ("inbound", "nextjs_to_fastapi_token_env"),
                 ("outbound", "fastapi_to_nextjs_token_env"),
@@ -116,9 +134,9 @@ async def pair_locked(frontend_path):
                     secret = current.token(settings, node, direction, environment=backend_env)
                     if not secret:
                         raise PairingError("无法读取本机节点在线配置的令牌，请核对后端应用主密钥。")
-                    doc["environment"][selected[field]] = secret
+                    doc["environment"][selected["backend"][field]] = secret
         if "connection_profiles" in doc:
-            selected_connection(doc)["source_epoch"] = epoch
+            selected["source_epoch"] = epoch
         else:
             doc["application"].setdefault("settings", {})["source_epoch"] = epoch
         write(frontend_path, doc)

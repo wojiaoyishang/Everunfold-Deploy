@@ -6,6 +6,7 @@ import io
 import os
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
+from config_actions import DEPLOYMENT_ACTIONS, SAVED_ACTIONS
 from config_copy import CopyText, ResultsLog, frontend_base64_import_command
 from config_model import Check, Configuration, Field
 from rich.text import Text
@@ -26,23 +27,6 @@ from textual.widgets import (
     RichLog,
     Static,
 )
-
-ACTIONS = {
-    "save": 0,
-    "build": 20,
-    "deploy": 21,
-    "init-deploy": 22,
-    "rebuild-frontend": 23,
-    "restart": 24,
-    "start": 25,
-    "build-plugins": 26,
-    "hot-update-frontend": 27,
-    "update-backend": 28,
-    "init-db": 30,
-    "migrate": 31,
-    "sync": 32,
-    "pull": 40,
-}
 
 
 class HistoryInput(Input):
@@ -281,7 +265,7 @@ class PairingForm(ModalScreen[tuple[str, str, bool] | None]):
         self.dismiss(None)
 
 
-class SetupApp(App[int]):
+class SetupApp(App[str]):
     TITLE = "Everunfold · 部署助手"
     ENABLE_COMMAND_PALETTE = False
     CSS = """
@@ -475,13 +459,12 @@ class SetupApp(App[int]):
         if self.exporting:
             self.notify("正在导出，请等待执行结果。")
             return
-        result = 0 if self.saved else 10
         if self.config.snapshot() == self.config.initial:
-            self.exit(result)
+            self.exit()
         else:
             self.push_screen(
                 Confirm("放弃本次尚未保存的修改并退出？"),
-                lambda yes: self.exit(result) if yes else None,
+                lambda yes: self.exit() if yes else None,
             )
 
     def action_copy_value(self) -> None:
@@ -581,10 +564,8 @@ class SetupApp(App[int]):
                 )
             ):
                 return
-            self.exit(ACTIONS[action])
-            return
-        if action in {"sync", "restart", "build-plugins", "hot-update-frontend"}:
-            self.exit(ACTIONS[action])
+        if action in SAVED_ACTIONS:
+            self.exit(action)
             return
         if action == "import-existing":
             if not await self.push_screen_wait(
@@ -598,7 +579,7 @@ class SetupApp(App[int]):
             except (OSError, ValueError) as error:
                 self.query_one("#checks", RichLog).write(Text(str(error), style="red"))
                 return
-            self.exit(33)
+            self.exit(action)
             return
         errors = self.config.errors()
         if errors:
@@ -639,15 +620,15 @@ class SetupApp(App[int]):
             )
             self.notify("配置保存成功，可继续修改。", title="已保存")
             return
-        self.exit(ACTIONS[action])
+        self.exit(action)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = event.button.id
-        if action in ACTIONS or action == "import-existing":
+        if action in DEPLOYMENT_ACTIONS or action in {"save", "import-existing"}:
             self.finish(action)
         elif action:
             getattr(self, "action_" + action)()
 
 
-def run(config: Configuration) -> int:
-    return SetupApp(config).run() or 0
+def run(config: Configuration) -> str | None:
+    return SetupApp(config).run()

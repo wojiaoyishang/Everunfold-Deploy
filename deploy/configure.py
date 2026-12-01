@@ -41,7 +41,7 @@ from monitoring_setup import (
     monitor_errors,
 )
 from network_inputs import edit_fields, migrate_unified
-from storage import read
+from pair import selected_connection
 from worker_capacity import add_capacity_fields, capacity_environment, capacity_errors
 
 
@@ -49,17 +49,7 @@ def generated():
     return secrets.token_urlsafe(32)
 
 
-def imported(store, role, source):
-    candidate = read(Path(source) / "config.yaml")
-    if candidate:
-        if candidate.get("component") != role or candidate.get("version") != 1:
-            raise ValueError(f"{role} 源码目录的 config.yaml 格式无效。")
-        store.doc[role] = candidate
-        store.doc["deployment"]["imported_" + role + "_source"] = str(Path(source).resolve())
-    return bool(candidate)
-
-
-def defaults(store, mode=None):
+def defaults(store, mode=None, *, require_import=False):
     d = store.doc["deployment"]
     for key, value in {
         "mode": "docker",
@@ -87,13 +77,19 @@ def defaults(store, mode=None):
         )
         d.setdefault(role + "_source", str(store.root.parent / ("Everunfold-" + role.title())))
         d.setdefault(role + "_data", str(store.root / "data" / role))
-        if not store.original and not store.doc[role]["application"]:
-            imported(store, role, d[role + "_source"])
+    return store.import_sources(
+        {
+            role: d[role + "_source"]
+            for role in ("backend", "frontend")
+            if not store.original and not store.doc[role]["application"]
+        },
+        required=require_import,
+    )
 
 
 def configure(store, mode=None):
     defaults(store, mode)
-    original = copy.deepcopy(store.doc)
+    existing_backend = bool(store.doc["backend"]["application"])
     doc = store.doc
     d = doc["deployment"]
     b, f = doc["backend"], doc["frontend"]
@@ -326,8 +322,7 @@ def configure(store, mode=None):
     ):
         reference = auth.setdefault(name, default)
         # Existing imports with missing encryption keys must be repaired, never regenerated.
-        prior = bool(original["backend"]["application"])
-        initial = "" if prior else generated()
+        initial = "" if existing_backend else generated()
         bind(
             be,
             reference,
@@ -337,8 +332,8 @@ def configure(store, mode=None):
             valid=lambda s: bool(re.fullmatch(r"[A-Za-z0-9_-]{43,128}", s)),
             secret=True,
             group="密钥",
-            generate=None if prior else generated,
-            resolve=(lambda s: s) if prior else (lambda s: s or generated()),
+            generate=None if existing_backend else generated,
+            resolve=(lambda s: s) if existing_backend else (lambda s: s or generated()),
             hint="已有站点必须保留原值；新站点留空自动生成。",
         )
     bind(
@@ -408,11 +403,7 @@ def configure(store, mode=None):
             ]
         )
     )
-    front_backend = fa.setdefault("backend", {})
-    profiles = f.get("connection_profiles")
-    if profiles:
-        current = profiles["profiles"].get(profiles["active"], {})
-        front_backend = current.setdefault("backend", front_backend)
+    front_backend = selected_connection(f).setdefault("backend", fa.get("backend", {}))
     add(
         "frontend_peers",
         "后端调用前端接收器的来源 IP/CIDR",
@@ -684,22 +675,13 @@ def configure(store, mode=None):
         store.save(backup=backup)
 
     def import_existing():
-        found = []
-        for role in ("backend", "frontend"):
-            source = value(role + "_source")
-            candidate = read(Path(source) / "config.yaml")
-            if candidate:
-                if candidate.get("component") != role or candidate.get("version") != 1:
-                    raise ValueError(f"{role} 原配置格式无效。")
-                found.append((role, source, candidate))
-        if not found:
-            raise ValueError("两个源码目录均未找到 config.yaml。请先修改源码保存位置。")
+        store.import_sources(
+            {role: value(role + "_source") for role in ("backend", "frontend")},
+            required=True,
+        )
         for key in d:
             if key in by_key:
                 d[key] = value(key)
-        for role, source, candidate in found:
-            store.doc[role] = candidate
-            d["imported_" + role + "_source"] = str(Path(source).resolve())
         store.save()
 
     async def probe():
@@ -767,47 +749,32 @@ def normalize(store):
             app.setdefault("cache", {})["directory"] = data + "/public-snapshots"
             env.pop("PUBLIC_SITE_URL", None)
             env["PLUGINS_DIRECTORY"] = data + "/plugins"
+    selected = selected_connection(f)
+    allowed = selected.get("backend", fa.get("backend", {})).get("allowed_peer_ips", [])
     local = {
         "BACKEND_BASE_URL": ba["BACKEND_BASE_URL"],
         "FRONTEND_NODE_ID": meta["node"],
         "backend": {
             "base_url": "http://127.0.0.1:" + be["API_PORT"],
-            "allowed_peer_ips": list(
-                dict.fromkeys(
-                    [
-                        *(
-                            f.get("connection_profiles", {})
-                            .get("profiles", {})
-                            .get(f.get("connection_profiles", {}).get("active"), {})
-                            .get("backend", fa.get("backend", {}))
-                            .get("allowed_peer_ips", [])
-                        ),
-                        "127.0.0.1",
-                        "::1",
-                    ]
-                )
-            ),
+            "allowed_peer_ips": list(dict.fromkeys([*allowed, "127.0.0.1", "::1"])),
             "nextjs_to_fastapi_token_env": meta["inbound_env"],
             "fastapi_to_nextjs_token_env": meta["outbound_env"],
         },
     }
     profiles = f.get("connection_profiles")
     if profiles:
-        active = profiles["profiles"][profiles["active"]]
-        # Existing browser-selected remote profiles stay selected; local profile is updated.
         matches = [
             p for p in profiles["profiles"].values() if p.get("FRONTEND_NODE_ID") == meta["node"]
         ]
         if not matches:
             raise ValueError("前端配置含连接列表，但找不到待配对节点；请先在节点页选用正确节点。")
+        if selected.get("FRONTEND_NODE_ID") != meta["node"]:
+            raise ValueError("当前前端选中了其他节点，请先在节点页切回此部署节点后再部署。")
         for target in matches:
             target.update(copy.deepcopy(local))
-        if active not in matches:
-            raise ValueError("当前前端选中了其他节点，请先在节点页切回此部署节点后再部署。")
-        fa.pop("backend_node_file", None)
     else:
         fa.update(local)
-        fa.pop("backend_node_file", None)
+    fa.pop("backend_node_file", None)
     for ref in (meta["inbound_env"], meta["outbound_env"]):
         fe[ref] = be[ref]
     for name in ("FRONTEND_NODE_ID", "BACKEND_BASE_URL"):

@@ -1,7 +1,7 @@
 import asyncio
 
 from config_copy import CopyText
-from config_ui import ACTIONS, Editor, PairingForm, SetupApp
+from config_ui import Editor, PairingForm, SetupApp
 from configure import configure
 from storage import read
 from textual.widgets import DataTable, Input, OptionList
@@ -68,7 +68,7 @@ def test_sync_does_not_apply_unsaved_settings(configured):
         async with app.run_test(size=(130, 46)) as pilot:
             await pilot.click("#sync")
             await pilot.pause()
-            assert app.return_value == ACTIONS["sync"]
+            assert app.return_value == "sync"
 
     asyncio.run(run())
     assert store.path.read_bytes() == saved
@@ -99,7 +99,7 @@ def test_docker_quick_actions_fit_and_restart_leaves_draft_unsaved(configured):
                 assert 0 <= region.x < region.right <= 86
             await pilot.click("#restart")
             await pilot.pause()
-            assert app.return_value == ACTIONS["restart"]
+            assert app.return_value == "restart"
 
     asyncio.run(run())
     assert store.path.read_bytes() == saved
@@ -124,7 +124,7 @@ def test_backend_update_confirms_with_saved_config(configured):
             assert await pilot.click("#update-backend")
             assert await pilot.click("#yes")
             await pilot.pause()
-            assert app.return_value == ACTIONS["update-backend"]
+            assert app.return_value == "update-backend"
 
     asyncio.run(run())
     assert store.path.read_bytes() == saved
@@ -153,7 +153,7 @@ def test_migration_confirmation_saves_without_creating_a_backup(configured):
             assert "不备份部署配置" in app.screen.message
             assert await pilot.click("#yes")
             await pilot.pause()
-            assert app.return_value == ACTIONS["migrate"]
+            assert app.return_value == "migrate"
 
     asyncio.run(run())
     assert read(store.path)["backend"]["environment"]["API_PORT"] == "8101"

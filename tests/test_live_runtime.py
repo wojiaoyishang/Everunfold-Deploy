@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import urlopen
@@ -25,7 +26,8 @@ def port():
         return sock.getsockname()[1]
 
 
-async def simulate_previous_glossary_build(pg_port):
+@asynccontextmanager
+async def edit_test_site(pg_port):
     connection = await asyncpg.connect(
         host="127.0.0.1", port=pg_port, user="test", database="postgres"
     )
@@ -34,17 +36,32 @@ async def simulate_previous_glossary_build(pg_port):
             data = json.loads(
                 await connection.fetchval("SELECT data FROM site_settings WHERE id = 1 FOR UPDATE")
             )
-            glossary = next(
-                item["info"]
-                for item in data["_backend_plugins"]
-                if item["info"]["id"] == "everunfold.glossary"
-            )
-            glossary["build"] = "0" * 64
+            yield data
             await connection.execute(
                 "UPDATE site_settings SET data = $1 WHERE id = 1", json.dumps(data)
             )
     finally:
         await connection.close()
+
+
+async def enable_test_glossary(pg_port):
+    """The catalog drift test needs an explicitly enabled plugin on a fresh installation."""
+    async with edit_test_site(pg_port) as data:
+        prefs = data.setdefault("extensions", {})
+        if prefs.get("enabled_plugins") is not None:
+            prefs["enabled_plugins"] = sorted({*prefs["enabled_plugins"], "everunfold.glossary"})
+        elif "everunfold.glossary" in prefs.get("disabled_plugins", []):
+            prefs["disabled_plugins"].remove("everunfold.glossary")
+
+
+async def simulate_previous_glossary_build(pg_port):
+    async with edit_test_site(pg_port) as data:
+        glossary = next(
+            item["info"]
+            for item in data["_backend_plugins"]
+            if item["info"]["id"] == "everunfold.glossary"
+        )
+        glossary["build"] = "0" * 64
 
 
 async def exhaust_content_delivery(pg_port):
@@ -182,6 +199,8 @@ def test_real_initialize_pair_sync_restart(tmp_path):
             "redis": f"redis://127.0.0.1:{redis_port}/0",
             "broker": f"redis://127.0.0.1:{redis_port}/1",
             "result": f"redis://127.0.0.1:{redis_port}/2",
+            "backend_monitor": "0",
+            "frontend_monitor": "0",
             "backend_listen": str(api_port),
             "frontend_listen": str(front_port),
             "api": f"http://127.0.0.1:{api_port}",
@@ -203,6 +222,7 @@ def test_real_initialize_pair_sync_restart(tmp_path):
         assert store.doc["frontend"]["application"]["settings"]["source_epoch"]
         directory = store.var / "releases" / release["release"]
         publish_plugins(directory / "plugins", tmp_path / "fdata/plugins")
+        asyncio.run(enable_test_glossary(pg_port))
         for attempt in range(2):
             supervisor = spawn(
                 "runtime" + str(attempt),

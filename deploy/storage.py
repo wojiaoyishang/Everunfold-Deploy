@@ -108,6 +108,18 @@ def component(role):
     )
 
 
+def validate_component(role, doc):
+    if not isinstance(doc, dict) or doc.get("component") != role:
+        raise ValueError(f"配置缺少 {role} 分区或组件名称错误。")
+    if doc.get("version") != 1 or any(
+        not isinstance(doc.get(key), dict)
+        for key in ("application", "environment", "assistant", "docker")
+    ):
+        raise ValueError(f"{role} 配置分区格式无效。")
+    if not all(isinstance(value, str) for value in doc["environment"].values()):
+        raise ValueError(f"{role} environment 的值必须为字符串。")
+
+
 def replace_tree(target, value):
     """Preserve field bindings while incorporating concurrent changes."""
     for key in target.keys() - value.keys():
@@ -162,20 +174,25 @@ class Store:
             "frontend": component("frontend"),
         }
         for role in ("backend", "frontend"):
-            doc = self.doc.get(role)
-            if not isinstance(doc, dict) or doc.get("component") != role:
-                raise ValueError(f"统一配置缺少 {role} 配置。")
-            if doc.get("version") != 1 or any(
-                not isinstance(doc.get(key), dict)
-                for key in ("application", "environment", "assistant", "docker")
-            ):
-                raise ValueError(f"{role} 配置分区格式无效。")
-            if not all(
-                isinstance(key, str) and isinstance(value, str)
-                for key, value in doc["environment"].items()
-            ):
-                raise ValueError(f"{role} environment 的值必须为字符串。")
+            validate_component(role, self.doc.get(role))
         self.import_runtime()
+
+    def import_sources(self, sources, *, required=False):
+        """Validate all selected documents before replacing credentials in either role."""
+        found = {}
+        for role, source in sources.items():
+            path = Path(source).resolve()
+            file = path / "config.yaml"
+            if file.exists():
+                candidate = read(file)
+                validate_component(role, candidate)
+                found[role] = (path, candidate)
+        if required and not found:
+            raise ValueError("两个源码目录均未找到 config.yaml。请核对前后端源码路径。")
+        for role, (path, candidate) in found.items():
+            self.doc[role] = candidate
+            self.doc["deployment"][f"imported_{role}_source"] = str(path)
+        return list(found)
 
     def path_for(self, role):
         return self.runtime / role / "config.yaml"

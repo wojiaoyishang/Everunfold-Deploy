@@ -39,7 +39,10 @@ def existing_deployment(configured, tmp_path, monkeypatch):
     git(remote, "init", "-b", "main")
     git(remote, "config", "user.name", "Test")
     git(remote, "config", "user.email", "test@example.invalid")
-    put(remote / ".gitignore", "/app/plugins/*\n!/app/plugins/committed/\n/config.yaml\n")
+    put(
+        remote / ".gitignore",
+        "/app/plugins/*\n!/app/plugins/committed/\n!/app/plugins/transient/\n/config.yaml\n",
+    )
     for name in ("pyproject.toml", "uv.lock", "deploy/runtime_check.py"):
         put(remote / name, "test\n")
     put(remote / "app/plugins/committed/plugin.py", "# old\n")
@@ -197,6 +200,97 @@ def test_update_backend_pins_code_and_preserves_the_running_frontend(
     git(deploy.source, "pull", "--ff-only")
     assert (deploy.source / tracked_path).read_text() == "# subsequent update\n"
     assert (mount / tracked_path).read_text() == "# updated\n"
+
+
+@pytest.mark.parametrize("auto_pull", ["0", "1"], ids=["current-head", "fast-forward"])
+def test_backend_update_does_not_publish_uncommitted_source(existing_deployment, auto_pull):
+    deploy = existing_deployment
+    store = deploy.store
+    store.doc["deployment"]["auto_pull"] = auto_pull
+    manifest = "pyproject.toml"
+    required = "deploy/runtime_check.py"
+    plugin = "app/plugins/committed/plugin.py"
+    ignored = "app/plugins/local_audit/plugin.py"
+    transient = "app/plugins/transient/plugin.py"
+    note = "app/local.txt"
+
+    put(deploy.source / manifest, "# staged edit\n")
+    git(deploy.source, "add", "--", manifest)
+    put(deploy.source / manifest, "# unstaged edit\n")
+    (deploy.source / required).unlink()
+    put(deploy.source / ignored, "# private plugin\n")
+    put(deploy.source / transient, "# transient plugin\n")
+    put(deploy.source / note, "local note")
+    local_status = git(deploy.source, "status", "--porcelain=v1", "--untracked-files=all")
+
+    operations.update_backend(store)
+
+    expected = deploy.revision if auto_pull == "1" else deploy.active["revisions"]["backend"]
+    published = read(store.var / "active.yaml")
+    mount = operations.backend_directory(store, published)
+    assert published["revisions"]["backend"] == git(mount, "rev-parse", "HEAD") == expected
+    assert git(deploy.source, "rev-parse", "HEAD") == expected
+    assert git(deploy.source, "status", "--porcelain=v1", "--untracked-files=all") == local_status
+    assert git(deploy.source, "show", ":" + manifest) == "# staged edit"
+    assert (deploy.source / manifest).read_text() == "# unstaged edit\n"
+    assert not (deploy.source / required).exists()
+    assert (deploy.source / transient).read_text() == "# transient plugin\n"
+    assert (deploy.source / note).read_text() == "local note"
+
+    assert (mount / manifest).read_text() == "test\n"
+    assert (mount / required).read_text() == "test\n"
+    assert (mount / plugin).read_text() == ("# updated\n" if auto_pull == "1" else "# old\n")
+    assert (mount / ignored).read_text() == "# private plugin\n"
+    assert not (mount / transient).exists()
+    assert not (mount / note).exists()
+    assert published["local_backend_plugins"] == ["local_audit"]
+
+
+def test_missing_required_file_at_head_cannot_use_untracked_replacement(existing_deployment):
+    deploy = existing_deployment
+    path = "deploy/runtime_check.py"
+    git(deploy.remote, "rm", "--", path)
+    revision = commit(deploy.remote, "remove required entrypoint")
+    git(deploy.source, "pull", "--ff-only")
+    deploy.store.doc["deployment"]["auto_pull"] = "0"
+    local_file = put(deploy.source / path, "untracked entrypoint")
+
+    with pytest.raises(ValueError, match=r"deploy/runtime_check\.py"):
+        operations.update_backend(deploy.store)
+
+    assert git(deploy.source, "rev-parse", "HEAD") == revision
+    assert local_file.read_text() == "untracked entrypoint"
+    assert read(deploy.store.var / "active.yaml") == deploy.active
+    assert read(deploy.store.var / "built.yaml") == deploy.active
+    assert deploy.backend.is_dir()
+    assert all(
+        kind != "temporary" and args[1] not in {"stop", "rm", "create"}
+        for kind, args in deploy.events
+    )
+
+
+def test_backend_update_leaves_live_release_when_incoming_change_overlaps_index(
+    existing_deployment,
+):
+    deploy = existing_deployment
+    path = "app/plugins/committed/plugin.py"
+    put(deploy.source / path, "# staged override\n")
+    git(deploy.source, "add", "--", path)
+    local_file = put(deploy.source / path, "# working override\n")
+
+    with pytest.raises(ValueError):
+        operations.update_backend(deploy.store)
+
+    assert git(deploy.source, "rev-parse", "HEAD") == deploy.active["revisions"]["backend"]
+    assert git(deploy.source, "show", ":" + path) == "# staged override"
+    assert local_file.read_text() == "# working override\n"
+    assert read(deploy.store.var / "active.yaml") == deploy.active
+    assert read(deploy.store.var / "built.yaml") == deploy.active
+    assert deploy.backend.is_dir()
+    assert all(
+        kind != "temporary" and args[1] not in {"stop", "rm", "create"}
+        for kind, args in deploy.events
+    )
 
 
 def test_pending_build_sharing_legacy_snapshot_keeps_it(existing_deployment):

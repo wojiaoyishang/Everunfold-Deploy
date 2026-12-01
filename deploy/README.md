@@ -62,7 +62,7 @@ sudo loginctl enable-linger 部署用户名
 前后端各自 `CONFIG_FILE` 指向 `var/runtime/<组件>/config.yaml`，媒体、快照和插件指向向导中各自的数据目录。
 
 更新使用 `./setup.sh --native deploy`；有迁移时先 `build`，备份数据库，再 `migrate` 和 `start`。
-自动拉取关闭时使用工作树现状；开启时仅允许干净仓库快进更新。
+构建使用源码工作区（包括本地改动）。关闭自动拉取时直接构建；开启时先快进拉取，不冲突的本地改动保留，会覆盖本地文件或分叉时停止。
 更改配置后运行 `start` 即可重新启动，无需重新编译。若改了依赖、代码或部署方式，先 `build`。
 
 已有前端运行布局时，向导也可以单独「编译前端插件」和「热更新前端」。命令是 `./setup.sh --native build-plugins` 和 `./setup.sh --native hot-update-frontend`。源码放在前端源码目录的 `src/plugins/<目录名>/`。受信任的预编译包直接解压到前端数据目录的 `plugin-inbox/<目录名>/`，其中包含 `manifest.json`，即可热更新。所选前端源码仓库需要包含新版发布工具。

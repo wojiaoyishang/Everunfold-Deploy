@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -42,7 +43,51 @@ def repository(url):
     return url.rstrip("/").removesuffix(".git").replace("git@github.com:", "https://github.com/")
 
 
-def update_sources(store, roles=("backend", "frontend")):
+def pull_source(path):
+    git = ["git", "-C", path]
+    branch = execute([*git, "symbolic-ref", "--quiet", "HEAD"], capture=True, check=False)
+    if not branch:
+        raise ValueError(f"源码目录未检出分支，无法自动拉取：{path}。请切换到要更新的分支。")
+    key = f"branch.{branch.removeprefix('refs/heads/')}.mergeOptions"
+    configured = execute([*git, "config", "--default", "", "--get", key], capture=True)
+    try:
+        options = shlex.split(configured)
+    except ValueError as error:
+        raise ValueError(f"Git 配置 {key} 无法解析，请自行处理。") from error
+    if "--" in options or "--end-of-options" in options:
+        raise ValueError(f"Git 配置 {key} 含有选项终止符，无法安全自动拉取。")
+    # Pull does not accept --no-overwrite-ignore, but its merge subprocess does.
+    env = {
+        **os.environ,
+        "EVERUNFOLD_GIT_MERGE_OPTIONS": shlex.join(
+            [*options, "--ff-only", "--no-overwrite-ignore"]
+        ),
+    }
+    execute(
+        [
+            *git,
+            f"--config-env={key}=EVERUNFOLD_GIT_MERGE_OPTIONS",
+            "pull",
+            "--ff-only",
+            "--no-rebase",
+            "--no-autostash",
+            "--no-squash",
+        ],
+        env=env,
+    )
+
+
+def require_source_files(role, path):
+    required = {
+        "backend": ("pyproject.toml", "uv.lock", "deploy/runtime_check.py"),
+        "frontend": ("package-lock.json", "contracts.lock.json", "tools/plugins/run.mts"),
+    }
+    for name in required[role]:
+        if not (path / name).is_file():
+            raise ValueError(f"{role} 源码缺少 {name}，请检查目录和版本。")
+
+
+def update_sources(store, roles=("backend", "frontend"), *, validate=True):
     d = store.doc["deployment"]
     for role in roles:
         path = Path(d[role + "_source"])
@@ -56,29 +101,15 @@ def update_sources(store, roles=("backend", "frontend")):
                 top = execute(["git", "-C", path, "rev-parse", "--show-toplevel"], capture=True)
                 if Path(top).resolve() != path.resolve():
                     raise ValueError(f"{role} 保存位置不是独立 Git 仓库：{path}。请自行处理。")
-                if execute(["git", "-C", path, "status", "--porcelain"], capture=True):
-                    raise ValueError(
-                        f"{role} 仓库有本地改动或未跟踪文件：{path}。请自行提交或处理后重试。"
-                    )
                 origin = execute(["git", "-C", path, "remote", "get-url", "origin"], capture=True)
                 if repository(origin) != repository(remote):
                     raise ValueError(f"{role} origin 与配置的仓库不一致，请自行核对：{path}")
                 print(f"[Git] {role}: git pull --ff-only", flush=True)
-                execute(["git", "-C", path, "pull", "--ff-only"])
+                pull_source(path)
         if not path.is_dir():
             raise ValueError(f"{role} 源码目录不存在。请开启自动拉取或准备源码：{path}")
-    required = {
-        "backend": ("pyproject.toml", "uv.lock", "deploy/runtime_check.py"),
-        "frontend": (
-            "package-lock.json",
-            "contracts.lock.json",
-            "tools/plugins/run.mts",
-        ),
-    }
-    for role in roles:
-        for file in required[role]:
-            if not (Path(d[role + "_source"]) / file).is_file():
-                raise ValueError(f"{role} 源码缺少 {file}，请检查目录和版本。")
+        if validate:
+            require_source_files(role, path)
 
 
 def snapshot_backend(source, target):
@@ -502,10 +533,16 @@ def backend_plugin_dirs(root):
 
 
 def copy_local_backend_plugins(source, target, active_backend, active):
-    source_plugins = backend_plugin_dirs(source)
     target_plugins = backend_plugin_dirs(target)
-    local = source_plugins - target_plugins
-    absent = backend_plugin_dirs(active_backend) - source_plugins - target_plugins
+    local = set()
+    for name in backend_plugin_dirs(source) - target_plugins:
+        relative = f"app/plugins/{name}"
+        result = execute(["git", "-C", source, "check-ignore", "-q", "--", relative], check=False)
+        if result == 0:
+            local.add(name)
+        elif result != 1:
+            raise ValueError(f"无法检查本地后端插件是否被 Git 忽略：{source / relative}")
+    absent = backend_plugin_dirs(active_backend) - local - target_plugins
     previous_local = active.get("local_backend_plugins")
     if absent and previous_local is None:
         # Legacy snapshots included local plugins but did not record them separately.
@@ -552,11 +589,6 @@ def copy_local_backend_plugins(source, target, active_backend, active):
                 for item in (destination, destination.parent, destination.parent.parent)
             )
             or destination.exists()
-            or execute(
-                ["git", "-C", source, "check-ignore", "-q", "--", relative.as_posix()],
-                check=False,
-            )
-            != 0
         ):
             raise ValueError(f"无法安全纳入本地后端插件：{path}")
         shutil.copytree(path, destination, symlinks=True, ignore=ignore)
@@ -714,19 +746,16 @@ def update_backend(store):
     ):
         raise ValueError("保存的应用配置尚未生效，请先启动已构建版本应用配置。")
 
-    update_sources(store, ("backend",))
+    update_sources(store, ("backend",), validate=False)
     source = Path(d["backend_source"])
     root = execute(["git", "-C", source, "rev-parse", "--show-toplevel"], capture=True)
     if Path(root).resolve() != source.resolve():
         raise ValueError("仅更新后端要求配置中的后端源码目录是独立 Git 工作树。")
-    if execute(
-        ["git", "-C", source, "status", "--porcelain", "--untracked-files=normal"], capture=True
-    ):
-        raise ValueError("后端 Git 工作树存在本地改动，请先提交或处理后重试。")
     revision = execute(["git", "-C", source, "rev-parse", "HEAD"], capture=True)
     directory = release_directory(store)
     backend = directory / "backend"
     execute(["git", "-C", source, "worktree", "add", "--detach", backend, revision])
+    require_source_files("backend", backend)
     for name in ("pyproject.toml", "uv.lock"):
         if (
             not (active_backend / name).is_file()
@@ -771,7 +800,7 @@ def update_backend(store):
         ],
     )
     write(directory / "release.yaml", candidate)
-    print(f"[backend] 启动后端 {revision}，复用运行镜像及前端产物 {version}。", flush=True)
+    print(f"[backend] 启动后端提交 {revision}，复用运行镜像及前端产物 {version}。", flush=True)
     start(store, candidate, preserve_frontend_plugins=True)
     if not previous_build or previous_build == active:
         write(built_path, candidate)

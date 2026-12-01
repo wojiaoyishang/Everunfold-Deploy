@@ -436,14 +436,16 @@ def test_retired_workspace_template_is_not_merged_back(configured):
     write(store.path, master)
     write(store.baseline_path, baseline)
     write(store.path_for("backend"), running)
+    write(store.backup_path, {"old": "configuration"})
 
     reopened = Store(store.path)
     assert key not in reopened.doc["backend"]["application"]
     assert read(store.path) == master  # Opening the wizard is read-only.
+    assert store.backup_path.is_file()
     master["backend"]["application"][key] = "concurrent legacy edit"
     write(store.path, master)
     reopened.save()
-    assert read(store.path.with_suffix(".yaml.bak")) == master
+    assert not store.backup_path.exists()
     assert read(store.path_for("backend")) == running  # Only render replaces live files.
     assert key not in read(store.baseline_path)["backend"]["application"]
     original["backend"]["application"]["internal_auth"]["allowed_peer_ips"].append("192.0.2.2")
@@ -452,6 +454,39 @@ def test_retired_workspace_template_is_not_merged_back(configured):
         assert read(store.path) == original
         assert read(store.path_for("backend")) == original["backend"]
         assert read(store.path_for("frontend")) == original["frontend"]
+
+
+def test_legacy_proxy_network_is_replaced_without_a_backup(configured):
+    store = configured("docker")
+    previous = read(store.path)
+    previous["deployment"]["tls_proxy_network"] = "reverse-proxy"
+    write(store.path, previous)
+    write(store.backup_path, {"old": "configuration"})
+
+    configure(Store(store.path)).save()
+
+    migrated = read(store.path)["deployment"]
+    assert "tls_proxy_network" not in migrated
+    assert migrated["EVERUNFOLD_NETWORK_INPUT_BACKEND_PROXIES"] == "reverse-proxy"
+    assert migrated["EVERUNFOLD_NETWORK_INPUT_FRONTEND_PROXIES"] == "reverse-proxy"
+    assert not store.backup_path.exists()
+
+
+@pytest.mark.parametrize("already_exists", [True, False])
+def test_migration_does_not_remove_newer_concurrent_save_backup(configured, already_exists):
+    store = configured()
+    if already_exists:
+        write(store.backup_path, {"older": "automatic backup"})
+    previous_backup = store.render(backup=False)
+
+    other = Store(store.path)
+    before_save = read(store.path)
+    other.doc["deployment"]["build_workers"] = "4"
+    other.save()
+    store.finish_migration(previous_backup)
+
+    assert read(store.backup_path) == before_save
+    assert read(store.path)["deployment"]["build_workers"] == "4"
 
 
 def test_cli_import_ignores_template_without_modifying_source(configured, tmp_path):

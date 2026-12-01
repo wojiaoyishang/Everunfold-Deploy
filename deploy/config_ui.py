@@ -37,6 +37,7 @@ ACTIONS = {
     "start": 25,
     "build-plugins": 26,
     "hot-update-frontend": 27,
+    "update-backend": 28,
     "init-db": 30,
     "migrate": 31,
     "sync": 32,
@@ -359,6 +360,7 @@ class SetupApp(App[int]):
                     yield Button("重新编译前端", id="rebuild-frontend")
                 yield Button("启动已构建版本", id="start", variant="success")
                 if not self.config.native:
+                    yield Button("仅更新后端", id="update-backend")
                     yield Button("重启容器", id="restart")
             if self.config.export_node:
                 with Horizontal(classes="buttons"):
@@ -571,6 +573,16 @@ class SetupApp(App[int]):
     async def finish(self, action: str) -> None:
         if self.exporting or len(self.screen_stack) > 1:
             return
+        if action == "update-backend":
+            if not await self.push_screen_wait(
+                Confirm(
+                    "使用已保存的配置更新后端，复用前端产物。切换时容器短暂重启；"
+                    "首次切换成功后移除未被引用的旧后端副本。继续？"
+                )
+            ):
+                return
+            self.exit(ACTIONS[action])
+            return
         if action in {"sync", "restart", "build-plugins", "hot-update-frontend"}:
             self.exit(ACTIONS[action])
             return
@@ -604,13 +616,16 @@ class SetupApp(App[int]):
                     "保存配置并构建，初始化空库后启动服务。此操作不受自动初始化开关限制；"
                     "已有库不重置，旧版本仍需升级迁移。继续？"
                 ),
-                "migrate": "保存配置，并执行数据库迁移？请先完成数据库备份。",
+                "migrate": (
+                    "保存配置并执行数据库迁移？迁移不备份部署配置，成功后删除旧的配置备份。"
+                    "请先自行备份数据库。"
+                ),
             }[action]
             if not await self.push_screen_wait(Confirm(description)):
                 return
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                self.config.save()
+                self.config.save(backup=action != "migrate")
         except (OSError, ValueError) as error:
             message = error.strerror if isinstance(error, OSError) else str(error)
             self.query_one("#checks", RichLog).write(Text(f"未保存：{message}", style="red"))

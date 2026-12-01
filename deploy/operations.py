@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -174,6 +175,17 @@ def release_directory(store):
     directory.mkdir(parents=True)
     print(f"[build] Everunfold {release}；输出目录 {directory}", flush=True)
     return directory
+
+
+def valid_release_id(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", value))
+
+
+def backend_directory(store, release):
+    version = release.get("backend_release", release.get("release"))
+    if not valid_release_id(version):
+        raise ValueError("后端发布版本记录无效，请先执行完整构建。")
+    return store.var / "releases" / version / "backend"
 
 
 def source_revision(source):
@@ -361,7 +373,7 @@ def build(store):
 
 def require_image(image):
     try:
-        execute(["docker", "image", "inspect", "--format", "{{.Id}}", image], capture=True)
+        return execute(["docker", "image", "inspect", "--format", "{{.Id}}", image], capture=True)
     except ValueError as error:
         raise ValueError(
             f"无法使用已有运行镜像 {image}。请恢复该镜像，或运行 ./setup.sh --docker build。"
@@ -459,11 +471,9 @@ def rebuild_frontend(store):
     if previous.get("mode") != "docker" or not isinstance(image, str) or not image:
         raise ValueError("没有可复用的 Docker 构建，请先运行 ./setup.sh --docker build。")
     previous_id = previous.get("release")
-    if not isinstance(previous_id, str) or not re.fullmatch(
-        r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", previous_id
-    ):
+    if not valid_release_id(previous_id):
         raise ValueError("已有 Docker 构建的版本记录无效，请先执行完整构建。")
-    backend = store.var / "releases" / previous_id / "backend"
+    backend = backend_directory(store, previous)
     if not backend.is_dir():
         raise ValueError(f"后端快照已缺失：{backend}。请先执行完整构建。")
     ensure_docker()
@@ -472,7 +482,8 @@ def rebuild_frontend(store):
     update_sources(store, ("frontend",))
 
     directory = release_directory(store)
-    shutil.copytree(backend, directory / "backend")
+    if not previous.get("backend_release"):
+        shutil.copytree(backend, directory / "backend")
     revision, dirty = source_revision(d["frontend_source"])
     manifest = {
         **previous,
@@ -484,6 +495,289 @@ def rebuild_frontend(store):
     compile_frontend(store, directory, image)
     save_build(store, directory, manifest)
     print("可选择“启动已构建版本”，或运行 ./setup.sh --docker start 应用本次编译。", flush=True)
+
+
+def backend_plugin_dirs(root):
+    return {path.parent.name for path in (root / "app/plugins").glob("*/plugin.py")}
+
+
+def copy_local_backend_plugins(source, target, active_backend, active):
+    source_plugins = backend_plugin_dirs(source)
+    target_plugins = backend_plugin_dirs(target)
+    local = source_plugins - target_plugins
+    absent = backend_plugin_dirs(active_backend) - source_plugins - target_plugins
+    previous_local = active.get("local_backend_plugins")
+    if absent and previous_local is None:
+        # Legacy snapshots included local plugins but did not record them separately.
+        revision = active.get("revisions", {}).get("backend", "")
+        previous_local = absent
+        if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", revision):
+            tree = ["git", "-C", source, "ls-tree", "-r", "--name-only", revision]
+            committed = execute(
+                [*tree, "--", "app/plugins"],
+                capture=True,
+            ).splitlines()
+            previous_local = {
+                name for name in absent if f"app/plugins/{name}/plugin.py" not in committed
+            }
+    missing = absent.intersection(previous_local or ())
+    if missing:
+        raise ValueError(
+            "后端源码缺少已发布的本地插件："
+            + "、".join(sorted(missing))
+            + "。请恢复这些插件；如需移除，请使用完整构建。"
+        )
+
+    def ignore(path, names):
+        skipped = {
+            name
+            for name in names
+            if name.startswith(".") or name == "__pycache__" or name.endswith(".pyc")
+        }
+        for name in set(names) - skipped:
+            child = Path(path) / name
+            if child.is_symlink() or not (child.is_dir() or child.is_file()):
+                raise ValueError(f"本地后端插件只能包含普通文件和目录：{child}")
+        return skipped
+
+    for name in sorted(local):
+        relative = Path("app/plugins") / name
+        path = source / relative
+        destination = target / relative
+        if (
+            not re.fullmatch(r"[a-z][a-z0-9_]*", name)
+            or any(item.is_symlink() for item in (path, path.parent, path.parent.parent))
+            or any(
+                item.is_symlink()
+                for item in (destination, destination.parent, destination.parent.parent)
+            )
+            or destination.exists()
+            or execute(
+                ["git", "-C", source, "check-ignore", "-q", "--", relative.as_posix()],
+                check=False,
+            )
+            != 0
+        ):
+            raise ValueError(f"无法安全纳入本地后端插件：{path}")
+        shutil.copytree(path, destination, symlinks=True, ignore=ignore)
+    return sorted(local)
+
+
+def validate_snapshot_mounts(root, target):
+    # Unlike is_mount(), mountinfo also shows bind mounts on the same filesystem.
+    lines = Path("/proc/self/mountinfo").read_text().splitlines()
+    if not lines:
+        raise ValueError("无法确认当前挂载。")
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 5:
+            raise ValueError("无法确认当前挂载。")
+        mountpoint = Path(
+            re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), fields[4])
+        )
+        if mountpoint.is_relative_to(root) and (
+            mountpoint.is_relative_to(target) or target.is_relative_to(mountpoint)
+        ):
+            raise ValueError("旧快照或其目录存在独立挂载。")
+
+
+def validate_snapshot_tree(target, protected):
+    def identity(info):
+        return info.st_dev, info.st_ino
+
+    def fail_walk(error):
+        raise error
+
+    identities = {identity(path.stat()) for path in protected if path.exists()}
+    if any(identity(path.stat()) in identities for path in (target, *target.parents)):
+        raise ValueError("旧快照与受保护目录共享路径。")
+    for directory, dirs, files in os.walk(target, onerror=fail_walk):
+        for name in (*dirs, *files):
+            info = (Path(directory) / name).lstat()
+            if (
+                name == ".git"
+                or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+                or identity(info) in identities
+            ):
+                raise ValueError("旧快照包含 Git、受保护路径或非普通文件。")
+
+
+def cleanup_legacy_backend_snapshot(store, previous, current):
+    if "backend_release" in previous:
+        return
+    target = backend_directory(store, previous)
+    try:
+        if (
+            store.var != store.root / "var"
+            or target.resolve(strict=True) != target
+            or not target.is_dir()
+            or not shutil.rmtree.avoids_symlink_attacks
+        ):
+            raise ValueError("旧快照不是此实例下的普通发布目录。")
+        marker = target.parent / "release.yaml"
+        if marker.is_symlink() or not marker.is_file() or read(marker) != previous:
+            raise ValueError("无法确认旧快照属于这次替换的发布版本。")
+
+        active_path, built_path = (store.var / name for name in ("active.yaml", "built.yaml"))
+        if any(path.is_symlink() or not path.is_file() for path in (active_path, built_path)):
+            raise ValueError("无法确认已保存的发布记录。")
+        active, built = read(active_path), read(built_path)
+        if active != current:
+            raise ValueError("运行版本记录已变更。")
+        protected = {store.path, store.runtime}
+        for release in (active, built):
+            backend = backend_directory(store, release).resolve()
+            if backend == target:
+                return
+            version = release.get("release")
+            if not valid_release_id(version):
+                raise ValueError("无法确认已保存的发布记录。")
+            release_path = store.var / "releases" / version
+            protected.update({backend, release_path / "frontend", release_path / "plugins"})
+        settings = store.doc["deployment"]
+        for role in ("backend", "frontend"):
+            for kind in ("source", "data"):
+                path = settings.get(f"{role}_{kind}")
+                if not isinstance(path, str) or not Path(path).is_absolute():
+                    raise ValueError("无法确认配置中的源码或数据路径。")
+                protected.add(Path(path))
+        protected = {path.resolve() for path in protected}
+        if any(target.is_relative_to(path) or path.is_relative_to(target) for path in protected):
+            raise ValueError("旧快照与运行产物、源码或数据目录重叠。")
+
+        validate_snapshot_mounts(store.root, target)
+        parent_stat, target_stat = target.parent.stat(), target.stat()
+        validate_snapshot_tree(target, protected)
+        parent_fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if (
+                target.resolve(strict=True) != target
+                or not os.path.samestat(os.fstat(parent_fd), parent_stat)
+                or not os.path.samestat(
+                    os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False), target_stat
+                )
+            ):
+                raise ValueError("检查后旧快照目录已变更。")
+            shutil.rmtree(target.name, dir_fd=parent_fd)
+        finally:
+            os.close(parent_fd)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"[backend] 旧后端快照未能清理：{target}；{error}", flush=True)
+    else:
+        print(f"[backend] 已清理替换下来的旧后端快照：{target}", flush=True)
+
+
+def update_backend(store):
+    d = store.doc["deployment"]
+    if d["mode"] != "docker":
+        raise ValueError("仅更新后端当前只适用于 Docker 部署。")
+    active_path = store.var / "active.yaml"
+    built_path = store.var / "built.yaml"
+    active = read(active_path)
+    previous_build = read(built_path)
+    image = active.get("image")
+    version = active.get("release")
+    if (
+        active.get("mode") != "docker"
+        or not isinstance(image, str)
+        or not image
+        or not valid_release_id(version)
+    ):
+        raise ValueError("没有可复用的运行版本，请先完成 Docker 构建并启动。")
+    active_backend = backend_directory(store, active)
+    frontend = store.var / "releases" / version / "frontend"
+    if not active_backend.is_dir() or not (frontend / ".next/BUILD_ID").is_file():
+        raise ValueError("正在使用的后端或前端产物已缺失，请先执行完整构建。")
+
+    ensure_docker()
+    container = deployment_container(store)
+    if not container or not (container.get("State") or {}).get("Running"):
+        raise ValueError("请先启动此部署的容器。")
+    if container.get("Image") != require_image(image):
+        raise ValueError("运行容器与记录的发布镜像不一致，请先重新启动已构建版本。")
+    mounts = {
+        item["Destination"]: Path(item["Source"]).resolve()
+        for item in container.get("Mounts", [])
+        if item.get("Source") and item.get("Destination")
+    }
+    expected = {
+        "/workspace/backend": active_backend,
+        "/workspace/frontend": frontend,
+        "/config": store.runtime,
+        **{f"/data/{role}": Path(d[f"{role}_data"]) for role in ("backend", "frontend")},
+    }
+    if any(mounts.get(name) != path.resolve() for name, path in expected.items()):
+        raise ValueError("运行容器与保存的发布或挂载配置不一致，请先重新启动已构建版本。")
+    if (
+        any(read(store.path_for(role)) != store.doc[role] for role in ("backend", "frontend"))
+        or not (store.runtime / "runtime.yaml").is_file()
+    ):
+        raise ValueError("保存的应用配置尚未生效，请先启动已构建版本应用配置。")
+
+    update_sources(store, ("backend",))
+    source = Path(d["backend_source"])
+    root = execute(["git", "-C", source, "rev-parse", "--show-toplevel"], capture=True)
+    if Path(root).resolve() != source.resolve():
+        raise ValueError("仅更新后端要求配置中的后端源码目录是独立 Git 工作树。")
+    if execute(
+        ["git", "-C", source, "status", "--porcelain", "--untracked-files=normal"], capture=True
+    ):
+        raise ValueError("后端 Git 工作树存在本地改动，请先提交或处理后重试。")
+    revision = execute(["git", "-C", source, "rev-parse", "HEAD"], capture=True)
+    directory = release_directory(store)
+    backend = directory / "backend"
+    execute(["git", "-C", source, "worktree", "add", "--detach", backend, revision])
+    for name in ("pyproject.toml", "uv.lock"):
+        if (
+            not (active_backend / name).is_file()
+            or not (backend / name).is_file()
+            or (backend / name).read_bytes() != (active_backend / name).read_bytes()
+        ):
+            raise ValueError(
+                f"后端依赖输入 {name} 与当前版本不同，请执行 ./setup.sh --docker build。"
+            )
+    local = copy_local_backend_plugins(source, backend, active_backend, active)
+    candidate = {
+        **active,
+        "backend_release": directory.name,
+        "revisions": {**active.get("revisions", {}), "backend": revision},
+        "dirty": {**active.get("dirty", {}), "backend": bool(local)},
+        "local_backend_plugins": local,
+    }
+
+    print("[backend] 检查候选版本的数据库、Redis 和插件；当前容器继续运行。", flush=True)
+    try:
+        runtime_action(store, candidate, "check")
+    except ValueError:
+        print(
+            "[backend] 预检未通过，未切换容器。若需要迁移，请先完整构建候选版本，"
+            "再备份并显式执行 migrate、start。",
+            flush=True,
+        )
+        raise
+    temporary(
+        d,
+        [
+            "--user",
+            d["uid"] + ":" + d["gid"],
+            "--workdir",
+            "/workspace/backend",
+            "--entrypoint",
+            "/opt/backend/venv/bin/python",
+            *mount(backend, "/workspace/backend", True),
+            image,
+            "-m",
+            "tools.register_backend_plugins",
+        ],
+    )
+    write(directory / "release.yaml", candidate)
+    print(f"[backend] 启动后端 {revision}，复用运行镜像及前端产物 {version}。", flush=True)
+    start(store, candidate, preserve_frontend_plugins=True)
+    if not previous_build or previous_build == active:
+        write(built_path, candidate)
+    else:
+        print("[backend] 已保留此前构建、尚未启动的版本；start 仍会启动该版本。", flush=True)
+    cleanup_legacy_backend_snapshot(store, active, candidate)
 
 
 def build_environment():
@@ -540,13 +834,16 @@ def layout_for(store, release, addresses=None):
         raise ValueError("部署方式已改变，请重新构建。")
     layout = {}
     for role in ("backend", "frontend"):
-        layout[role + "_root"] = "/workspace/" + role if docker else str(directory / role)
+        root = backend_directory(store, release) if role == "backend" else directory / role
+        layout[role + "_root"] = "/workspace/" + role if docker else str(root)
         layout[role + "_config"] = (
             f"/config/{role}/config.yaml" if docker else str(store.path_for(role))
         )
         layout[role + "_data"] = "/data/" + role if docker else d[role + "_data"]
     layout["python"] = (
-        "/opt/backend/venv/bin/python" if docker else str(directory / "backend/.venv/bin/python")
+        "/opt/backend/venv/bin/python"
+        if docker
+        else str(Path(layout["backend_root"]) / ".venv/bin/python")
     )
     layout["node"] = "node" if docker else (shutil.which("node") or "node")
     if docker:
@@ -567,7 +864,7 @@ def runtime_mounts(store, release):
         "--init",
         "--user",
         d["uid"] + ":" + d["gid"],
-        *mount(directory / "backend", "/workspace/backend", True),
+        *mount(backend_directory(store, release), "/workspace/backend", True),
         *mount(directory / "frontend", "/workspace/frontend"),
         *mount(store.runtime, "/config"),
     ]
@@ -768,7 +1065,7 @@ def restart_container(store):
     wait_until_ready(store, container)
 
 
-def start(store, release, *, initialize=False, foreground=False):
+def start(store, release, *, initialize=False, foreground=False, preserve_frontend_plugins=False):
     d = store.doc["deployment"]
     directory = store.var / "releases" / release["release"]
     if release.get("mode") != d["mode"]:
@@ -788,7 +1085,7 @@ def start(store, release, *, initialize=False, foreground=False):
         if not schema.is_file() or "EVERUNFOLD_FRONTEND_NODES_ALLOWED_PEERS" not in schema.read_text():
             raise ValueError("当前前端产物不支持节点控制台来源限制，请先完整构建一次。")
     if store.doc["backend"]["environment"].get("EVERUNFOLD_METRICS_TOKEN") and (
-        not (directory / "backend/app/entrypoints/serve_api.py").is_file()
+        not (backend_directory(store, release) / "app/entrypoints/serve_api.py").is_file()
         or not (directory / "frontend/tools/frontend-metrics.ts").is_file()
     ):
         raise ValueError("当前产物缺少监控模块；请更新前后端源码并完整构建后启动。")
@@ -821,7 +1118,9 @@ def start(store, release, *, initialize=False, foreground=False):
         store.save()
         marker = frontend_data / ".plugin-host.yaml"
         plugins = frontend_data / "plugins"
-        if read(marker).get("release") != release["release"] or not plugins.is_dir():
+        if not preserve_frontend_plugins and (
+            read(marker).get("release") != release["release"] or not plugins.is_dir()
+        ):
             publish_plugins(directory / "plugins", plugins)
             marker.unlink(missing_ok=True)
     if foreground:

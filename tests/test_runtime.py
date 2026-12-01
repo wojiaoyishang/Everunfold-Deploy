@@ -77,6 +77,52 @@ def test_logs_can_follow_while_operation_is_locked(configured, monkeypatch):
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_migrate_does_not_create_backup_and_removes_previous_backup_on_success(
+    configured, monkeypatch, fails
+):
+    import main
+    import storage
+
+    store = configured("native")
+    old_config = read(store.path)
+    old_config["backend"]["application"]["admin_workspace_origin"] = "legacy"
+    write(store.path, old_config)
+    write(store.backup_path, {"previous": "backup"})
+    manual_file = store.root / "manual-config-copy.yaml"
+    write(manual_file, old_config)
+    write(store.var / "built.yaml", {"release": "test", "mode": "native"})
+    calls = []
+
+    def write_without_backup(path, doc):
+        assert path != store.backup_path
+        write(path, doc)
+
+    def upgrade(target, _release, action):
+        calls.append(action)
+        assert read(target.backup_path) == {"previous": "backup"}
+        assert "admin_workspace_origin" not in read(target.path_for("backend"))["application"]
+        if fails:
+            raise ValueError("database migration failed")
+
+    monkeypatch.setenv("CONFIG_FILE", str(store.path))
+    monkeypatch.setattr(sys, "argv", ["setup.sh", "--native", "migrate"])
+    monkeypatch.setattr(main, "stop", lambda _: calls.append("stop"))
+    monkeypatch.setattr(main, "runtime_action", upgrade)
+    monkeypatch.setattr(storage, "write", write_without_backup)
+
+    if fails:
+        with pytest.raises(ValueError, match="database migration failed"):
+            main.main()
+    else:
+        main.main()
+
+    assert calls == ["stop", "migrate"]
+    assert store.backup_path.exists() == fails
+    assert read(manual_file) == old_config
+    assert read(store.path_for("backend")) == read(store.path)["backend"]
+
+
 def test_docker_attaches_extra_network_before_start(monkeypatch):
     calls = []
 

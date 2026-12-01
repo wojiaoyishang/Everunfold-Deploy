@@ -91,4 +91,4 @@ uv run --locked pytest -q
 
 从旧模板版本升级：先在旧域名保存或导出未提交的草稿，并备份数据库。更新部署助手、后端和所有参与切换的前端源码。统一部署依次执行 `./setup.sh build`、`./setup.sh migrate`、`./setup.sh start`；`migrate` 会停掉本实例，数据库迁移 `0069_workspace_relay` 只清理旧模板设置。外部前端也要重新构建并启动。旧的模板“停用”状态不再作为全站开关，以账号权限和节点启用、配对状态为准。
 
-部署助手只在保存时从统一配置移除旧的 `backend.application.admin_workspace_origin`，生成运行配置时同步清理。首次清理时的 `.bak` 保留改写前的统一配置；导入来源文件不会被改写，也不需要重新配对。
+部署助手只在保存时从统一配置移除旧的 `backend.application.admin_workspace_origin`，生成运行配置时同步清理。迁移不生成配置 `.bak`，成功后移除原有的自动配置备份；导入来源文件不会被改写，也不需要重新配对。

@@ -38,7 +38,7 @@ class Configuration:
         title: str,
         fields: list[Field],
         *,
-        save: Callable[[], None],
+        save: Callable[[bool], None],
         check: Callable[[], list[str]] = lambda: [],
         changed: Callable[[str], None] = lambda _: None,
         probe: Callable[[], Awaitable[list[Check]]] | None = None,
@@ -51,7 +51,7 @@ class Configuration:
     ) -> None:
         self.title = title
         self.fields = fields
-        self.save = save
+        self._save = save
         self.check = check
         self.changed = changed
         self.probe = probe
@@ -62,6 +62,9 @@ class Configuration:
         self.notice = notice
         self.import_existing = import_existing
         self.initial = self.snapshot()
+
+    def save(self, *, backup: bool = True) -> None:
+        self._save(backup)
 
     def snapshot(self) -> tuple[str, ...]:
         return tuple(item.value for item in self.fields)

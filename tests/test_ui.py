@@ -89,11 +89,14 @@ def test_docker_quick_actions_fit_and_restart_leaves_draft_unsaved(configured):
             for action in (
                 "rebuild-frontend",
                 "start",
+                "update-backend",
                 "restart",
                 "build-plugins",
                 "hot-update-frontend",
             ):
-                assert app.query_one("#" + action).region.bottom < 28
+                region = app.query_one("#" + action).region
+                assert region.bottom < 28
+                assert 0 <= region.x < region.right <= 86
             await pilot.click("#restart")
             await pilot.pause()
             assert app.return_value == ACTIONS["restart"]
@@ -101,6 +104,60 @@ def test_docker_quick_actions_fit_and_restart_leaves_draft_unsaved(configured):
     asyncio.run(run())
     assert store.path.read_bytes() == saved
     assert config.get("database") == database
+
+
+def test_backend_update_confirms_with_saved_config(configured):
+    store = configured("docker")
+    saved = store.path.read_bytes()
+    config = configure(store)
+    field = next(item for item in config.fields if item.key == "database")
+    database = "postgresql+asyncpg://test:test@127.0.0.1:5433/test"
+    config.edit(field, database)
+
+    async def run():
+        app = SetupApp(config)
+        async with app.run_test(size=(86, 28)) as pilot:
+            assert await pilot.click("#update-backend")
+            assert await pilot.click("#no")
+            await pilot.pause()
+            assert app.return_value is None
+            assert await pilot.click("#update-backend")
+            assert await pilot.click("#yes")
+            await pilot.pause()
+            assert app.return_value == ACTIONS["update-backend"]
+
+    asyncio.run(run())
+    assert store.path.read_bytes() == saved
+    assert config.get("database") == database
+
+
+def test_native_wizard_has_no_backend_update_button(configured):
+    async def run():
+        app = SetupApp(configure(configured("native")))
+        async with app.run_test(size=(86, 28)):
+            assert not app.query("#update-backend")
+
+    asyncio.run(run())
+
+
+def test_migration_confirmation_saves_without_creating_a_backup(configured):
+    store = configured("native")
+    config = configure(store)
+    config.edit(next(field for field in config.fields if field.key == "backend_listen"), "8101")
+
+    async def run():
+        app = SetupApp(config)
+        async with app.run_test(size=(86, 28)) as pilot:
+            app.finish("migrate")
+            await pilot.pause()
+            assert "不备份部署配置" in app.screen.message
+            assert await pilot.click("#yes")
+            await pilot.pause()
+            assert app.return_value == ACTIONS["migrate"]
+
+    asyncio.run(run())
+    assert read(store.path)["backend"]["environment"]["API_PORT"] == "8101"
+    assert not store.backup_path.exists()
 
 
 def test_pairing_view_and_export_stay_out_of_results_log(configured):

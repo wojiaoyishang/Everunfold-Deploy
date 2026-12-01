@@ -22,6 +22,7 @@ from operations import (
     start,
     stop,
     trigger_sync,
+    update_backend,
     update_sources,
 )
 from storage import Store, lock, read
@@ -30,7 +31,7 @@ PLUGIN_ACTIONS = {
     "build-plugins": build_frontend_plugins,
     "hot-update-frontend": hot_update_frontend,
 }
-SAVED_ACTIONS = {"sync", "restart", *PLUGIN_ACTIONS}
+SAVED_ACTIONS = {"sync", "restart", "update-backend", *PLUGIN_ACTIONS}
 
 
 def perform(store, action):
@@ -59,6 +60,12 @@ def perform(store, action):
         if action == "rebuild-frontend":
             rebuild_frontend(store)
             return
+        if action == "update-backend":
+            saved_mode = store.original.get("deployment", {}).get("mode", d["mode"])
+            if saved_mode != "docker" or d["mode"] != "docker":
+                raise ValueError("仅更新后端要求已保存的 Docker 部署。")
+            update_backend(store)
+            return
         if action == "restart":
             restart_container(store)
             return
@@ -76,15 +83,19 @@ def perform(store, action):
             if not release:
                 raise ValueError("请先在向导中选择“保存并构建”，或运行 ./setup.sh build。")
         if action in {"init-db", "migrate"}:
-            if action == "migrate":
+            migrating = action == "migrate"
+            if migrating:
                 stop(store)
             for role in ("backend", "frontend"):
                 Path(d[role + "_data"]).mkdir(parents=True, exist_ok=True)
-            store.render()
+            previous_backup = store.render(backup=not migrating)
             layout_for(store, release)
-            runtime_action(store, release, "init" if action == "init-db" else "migrate")
+            runtime_action(store, release, "migrate" if migrating else "init")
             store.import_runtime()
-            store.save()
+            if migrating:
+                store.finish_migration(previous_backup)
+            else:
+                store.save()
             print("操作完成；运行 ./setup.sh start 启动服务。")
             return
         start(
@@ -113,6 +124,7 @@ def main():
             "pull",
             "build",
             "rebuild-frontend",
+            "update-backend",
             *PLUGIN_ACTIONS,
             "deploy",
             "init-deploy",
@@ -201,6 +213,7 @@ def main():
         25: "start",
         26: "build-plugins",
         27: "hot-update-frontend",
+        28: "update-backend",
         30: "init-db",
         31: "migrate",
         32: "sync",

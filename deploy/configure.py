@@ -670,7 +670,7 @@ def configure(store, mode=None):
                 be[name] = urlsplit(be["REDIS_URL"])._replace(path=f"/{index}").geturl()
         normalize(store)
 
-    def save():
+    def save(backup):
         if not store.original:
             for role in ("backend", "frontend"):
                 source = Path(value(role + "_source"))
@@ -681,7 +681,7 @@ def configure(store, mode=None):
                         "所选源码目录已有配置，请先点“导入原配置”以沿用原密钥，然后核对并保存。"
                     )
         apply()
-        store.save()
+        store.save(backup=backup)
 
     def import_existing():
         found = []

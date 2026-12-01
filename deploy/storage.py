@@ -120,7 +120,7 @@ def replace_tree(target, value):
 
 
 def without_workspace_template(doc):
-    """Ignore the retired backend setting on every merge input; keep raw backups intact."""
+    """Ignore the retired backend setting on every merge input."""
     standalone = doc.get("component") == "backend"
     backend = doc if standalone else doc.get("backend")
     app = backend.get("application") if isinstance(backend, dict) else None
@@ -138,6 +138,7 @@ class Store:
         if not str(selected).strip():
             raise ValueError("CONFIG_FILE 不能为空。")
         self.path = (ROOT / Path(selected).expanduser()).resolve()
+        self.backup_path = self.path.with_name(self.path.name + ".bak")
         self.root = self.path.parent
         self.var = self.root / "var"
         self.runtime = self.var / "runtime"
@@ -189,22 +190,40 @@ class Store:
                 observed[role] = current
         self.runtime_base = observed
 
-    def save(self):
+    def save(self, *, backup=True):
         with lock(self.var / "config.lock"):
-            self._save_locked(render=False)
+            self._save_locked(render=False, backup=backup)
 
-    def _save_locked(self, *, render):
+    def _backup_identity(self):
+        try:
+            info = self.backup_path.lstat()
+        except FileNotFoundError:
+            return None
+        return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size
+
+    def finish_migration(self, previous_backup):
+        with lock(self.var / "config.lock"):
+            self._save_locked(render=False, backup=False)
+            if previous_backup is not None and previous_backup == self._backup_identity():
+                self.backup_path.unlink(missing_ok=True)
+
+    def _save_locked(self, *, render, backup):
         latest = read(self.path)
+        current = without_workspace_template(latest)
         pending = without_workspace_template(self.doc)
         if self.original:
-            pending = merge(self.original, pending, without_workspace_template(latest))
+            pending = merge(self.original, pending, current)
         elif latest:
             raise ValueError("配置已由其他进程创建，请重新打开向导。")
         if pending is not self.doc:
             replace_tree(self.doc, pending)
         self.import_runtime()
-        if self.path.exists() and latest != self.doc:
-            write(self.path.with_suffix(self.path.suffix + ".bak"), latest)
+        migrated = current != latest or (
+            latest.get("deployment", {}).get("tls_proxy_network")
+            and not self.doc["deployment"].get("tls_proxy_network")
+        )
+        if backup and not migrated and self.path.exists() and latest != self.doc:
+            write(self.backup_path, latest)
         write(self.path, self.doc)
         if render:
             for role in ("backend", "frontend"):
@@ -213,11 +232,15 @@ class Store:
         if self.runtime_base:
             write(self.baseline_path, self.runtime_base)
         self.original = copy.deepcopy(self.doc)
+        if backup and migrated:
+            self.backup_path.unlink(missing_ok=True)
 
-    def render(self):
+    def render(self, *, backup=True):
         # All writers take the master lock first; browsers use only their own switch lock.
         with lock(self.var / "config.lock"), self._runtime_switch_locks():
-            self._save_locked(render=True)
+            self._save_locked(render=True, backup=backup)
+            if not backup:
+                return self._backup_identity()
 
     @contextmanager
     def _runtime_switch_locks(self):

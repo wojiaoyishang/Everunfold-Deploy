@@ -6,133 +6,29 @@ import ipaddress
 import json
 import os
 import re
-import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
+from backend_snapshots import (
+    backend_directory,
+    cleanup_legacy_backend_snapshot,
+    copy_local_backend_plugins,
+    snapshot_backend,
+    valid_release_id,
+)
 from config_mirrors import BOOTSTRAP_KEYS, NPM, resolve_sources
 from config_model import Check
+from frontend_toolchain import check_native_frontend
 from network_inputs import migrate_unified, unified_addresses
+from probe_image import prepare_context
+from process_tools import build_environment, execute
+from source_checkout import require_source_files, source_revision, update_sources
 from storage import ROOT, lock, read, write
 from worker_capacity import PROCESS_KEYS, capacity_arguments
-
-
-def execute(args, *, cwd=None, env=None, capture=False, check=True, stdin=None):
-    result = subprocess.run(
-        [str(a) for a in args],
-        cwd=cwd,
-        env=env,
-        stdin=stdin,
-        text=True,
-        stdout=subprocess.PIPE if capture else None,
-        check=False,
-    )
-    if check and result.returncode:
-        raise ValueError(
-            f"{Path(args[0]).name} 执行失败（退出码 {result.returncode}）。请根据上方日志自行处理后重试。"
-        )
-    return result.stdout.strip() if capture else result.returncode
-
-
-def repository(url):
-    return url.rstrip("/").removesuffix(".git").replace("git@github.com:", "https://github.com/")
-
-
-def pull_source(path):
-    git = ["git", "-C", path]
-    branch = execute([*git, "symbolic-ref", "--quiet", "HEAD"], capture=True, check=False)
-    if not branch:
-        raise ValueError(f"源码目录未检出分支，无法自动拉取：{path}。请切换到要更新的分支。")
-    key = f"branch.{branch.removeprefix('refs/heads/')}.mergeOptions"
-    configured = execute([*git, "config", "--default", "", "--get", key], capture=True)
-    try:
-        options = shlex.split(configured)
-    except ValueError as error:
-        raise ValueError(f"Git 配置 {key} 无法解析，请自行处理。") from error
-    if "--" in options or "--end-of-options" in options:
-        raise ValueError(f"Git 配置 {key} 含有选项终止符，无法安全自动拉取。")
-    # Pull does not accept --no-overwrite-ignore, but its merge subprocess does.
-    env = {
-        **os.environ,
-        "EVERUNFOLD_GIT_MERGE_OPTIONS": shlex.join(
-            [*options, "--ff-only", "--no-overwrite-ignore"]
-        ),
-    }
-    execute(
-        [
-            *git,
-            f"--config-env={key}=EVERUNFOLD_GIT_MERGE_OPTIONS",
-            "pull",
-            "--ff-only",
-            "--no-rebase",
-            "--no-autostash",
-            "--no-squash",
-        ],
-        env=env,
-    )
-
-
-def require_source_files(role, path):
-    required = {
-        "backend": ("pyproject.toml", "uv.lock", "deploy/runtime_check.py"),
-        "frontend": ("package-lock.json", "contracts.lock.json", "tools/plugins/run.mts"),
-    }
-    for name in required[role]:
-        if not (path / name).is_file():
-            raise ValueError(f"{role} 源码缺少 {name}，请检查目录和版本。")
-
-
-def update_sources(store, roles=("backend", "frontend"), *, validate=True):
-    d = store.doc["deployment"]
-    for role in roles:
-        path = Path(d[role + "_source"])
-        remote = d[role + "_repo"]
-        if d["auto_pull"] == "1":
-            if not path.exists() or not any(path.iterdir()):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                print(f"[Git] clone {role} → {path}", flush=True)
-                execute(["git", "clone", "--", remote, path])
-            else:
-                top = execute(["git", "-C", path, "rev-parse", "--show-toplevel"], capture=True)
-                if Path(top).resolve() != path.resolve():
-                    raise ValueError(f"{role} 保存位置不是独立 Git 仓库：{path}。请自行处理。")
-                origin = execute(["git", "-C", path, "remote", "get-url", "origin"], capture=True)
-                if repository(origin) != repository(remote):
-                    raise ValueError(f"{role} origin 与配置的仓库不一致，请自行核对：{path}")
-                print(f"[Git] {role}: git pull --ff-only", flush=True)
-                pull_source(path)
-        if not path.is_dir():
-            raise ValueError(f"{role} 源码目录不存在。请开启自动拉取或准备源码：{path}")
-        if validate:
-            require_source_files(role, path)
-
-
-def snapshot_backend(source, target):
-    target.mkdir(parents=True)
-    for name in (
-        "app",
-        "tools",
-        "deploy",
-        "migrations",
-        "init.database.py",
-        "pyproject.toml",
-        "uv.lock",
-        "README.md",
-    ):
-        path = Path(source) / name
-        if path.is_dir():
-            shutil.copytree(
-                path,
-                target / name,
-                ignore=shutil.ignore_patterns(".venv", "__pycache__", "*.pyc"),
-            )
-        elif path.exists():
-            shutil.copy2(path, target / name)
 
 
 def ensure_docker():
@@ -208,30 +104,6 @@ def release_directory(store):
     return directory
 
 
-def valid_release_id(value):
-    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", value))
-
-
-def backend_directory(store, release):
-    version = release.get("backend_release", release.get("release"))
-    if not valid_release_id(version):
-        raise ValueError("后端发布版本记录无效，请先执行完整构建。")
-    return store.var / "releases" / version / "backend"
-
-
-def source_revision(source):
-    result = subprocess.run(
-        ["git", "-C", source, "rev-parse", "HEAD"], capture_output=True, text=True
-    )
-    revision = result.stdout.strip() if result.returncode == 0 else "local"
-    dirty = bool(
-        subprocess.run(
-            ["git", "-C", source, "status", "--porcelain"], capture_output=True, text=True
-        ).stdout.strip()
-    )
-    return revision, dirty
-
-
 def save_build(store, directory, manifest):
     write(directory / "release.yaml", manifest)
     write(store.var / "built.yaml", manifest)
@@ -282,6 +154,24 @@ def build_image(store, directory, revisions):
     return image
 
 
+def image_supports(image, feature):
+    label = f"org.everunfold.build.{feature}"
+    return (
+        execute(
+            [
+                "docker",
+                "image",
+                "inspect",
+                "--format",
+                f'{{{{index .Config.Labels "{label}"}}}}',
+                image,
+            ],
+            capture=True,
+        )
+        == "1"
+    )
+
+
 def compile_frontend(store, directory, image=None, *, plugins_only=False):
     d = store.doc["deployment"]
     cache = Path(d["frontend_data"]) / "npm-cache"
@@ -289,9 +179,7 @@ def compile_frontend(store, directory, image=None, *, plugins_only=False):
     for path in (cache, plugins):
         path.mkdir(parents=True, exist_ok=True)
     memory = "--max-old-space-size=" + d["build_memory"]
-    commands = (
-        (("build-plugins",),) if plugins_only else (("build", "frontend"), ("build-plugins",))
-    )
+    command = ("build-plugins",) if plugins_only else ("build-all", "frontend")
     if image:
         registry = resolve_sources(d, "deploy")[NPM]
         builder = [
@@ -316,22 +204,14 @@ def compile_frontend(store, directory, image=None, *, plugins_only=False):
             *mount(plugins, "/plugins"),
         ]
         if registry:
-            support = execute(
-                [
-                    "docker",
-                    "image",
-                    "inspect",
-                    "--format",
-                    '{{index .Config.Labels "org.everunfold.build.npm-mirror"}}',
-                    image,
-                ],
-                capture=True,
-            )
-            if support != "1":
+            if not image_supports(image, "npm-mirror"):
                 raise ValueError("当前镜像未支持 npm 镜像源，请先完整构建一次。")
             builder += ["-e", f"{NPM}={registry}"]
-        for args in commands:
-            temporary(d, [*builder, image, *args])
+        if not plugins_only and not image_supports(image, "frontend-combined"):
+            # Saved images predate the combined entry point.
+            temporary(d, [*builder, image, "build", "frontend"])
+            command = ("build-plugins",)
+        temporary(d, [*builder, image, *command])
     else:
         env = {
             **build_environment(),
@@ -350,8 +230,7 @@ def compile_frontend(store, directory, image=None, *, plugins_only=False):
             "FRONTEND_BUILD_WORKERS": d["build_workers"],
             "NODE_OPTIONS": memory,
         }
-        for args in commands:
-            execute(["bash", ROOT / "docker/frontend-build.sh", *args], env=env)
+        execute(["bash", ROOT / "docker/frontend-build.sh", *command], env=env)
     if not plugins_only and not (directory / "frontend/.next/BUILD_ID").is_file():
         raise ValueError("缺少前端编译产物，无法发布构建版本。")
 
@@ -362,13 +241,11 @@ def build(store):
         ensure_docker()
         ensure_networks(d)
     else:
-        node = execute(["node", "-p", "process.versions.node"], capture=True)
-        if node.split(".")[0] != "22":
-            raise ValueError("直接部署需要 Node.js 22（>=22.15.1）。")
-        for tool in ("uv", "npm", "rsync"):
-            if not shutil.which(tool):
-                raise ValueError(f"直接部署需要 {tool}，请先安装。")
+        if not shutil.which("uv"):
+            raise ValueError("直接部署需要 uv，请先安装。")
     update_sources(store)
+    if d["mode"] == "native":
+        check_native_frontend(Path(d["frontend_source"]))
     directory = release_directory(store)
     snapshot_backend(d["backend_source"], directory / "backend")
     revisions, dirty = {}, {}
@@ -432,6 +309,8 @@ def build_frontend_plugins(store):
     data = Path(d["frontend_data"]).resolve()
     with lock(data / ".plugin-release.lock"):
         update_sources(store, ("frontend",))
+        if not image:
+            check_native_frontend(Path(d["frontend_source"]))
         stage_tool = frontend_deploy_tool(store, "deploy/plugin_stage.py")
         with tempfile.TemporaryDirectory(prefix=".plugin-build.", dir=data) as stage:
             compile_frontend(store, Path(stage), image, plugins_only=True)
@@ -526,177 +405,6 @@ def rebuild_frontend(store):
     compile_frontend(store, directory, image)
     save_build(store, directory, manifest)
     print("可选择“启动已构建版本”，或运行 ./setup.sh --docker start 应用本次编译。", flush=True)
-
-
-def backend_plugin_dirs(root):
-    return {path.parent.name for path in (root / "app/plugins").glob("*/plugin.py")}
-
-
-def copy_local_backend_plugins(source, target, active_backend, active):
-    target_plugins = backend_plugin_dirs(target)
-    local = set()
-    for name in backend_plugin_dirs(source) - target_plugins:
-        relative = f"app/plugins/{name}"
-        result = execute(["git", "-C", source, "check-ignore", "-q", "--", relative], check=False)
-        if result == 0:
-            local.add(name)
-        elif result != 1:
-            raise ValueError(f"无法检查本地后端插件是否被 Git 忽略：{source / relative}")
-    absent = backend_plugin_dirs(active_backend) - local - target_plugins
-    previous_local = active.get("local_backend_plugins")
-    if absent and previous_local is None:
-        # Legacy snapshots included local plugins but did not record them separately.
-        revision = active.get("revisions", {}).get("backend", "")
-        previous_local = absent
-        if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", revision):
-            tree = ["git", "-C", source, "ls-tree", "-r", "--name-only", revision]
-            committed = execute(
-                [*tree, "--", "app/plugins"],
-                capture=True,
-            ).splitlines()
-            previous_local = {
-                name for name in absent if f"app/plugins/{name}/plugin.py" not in committed
-            }
-    missing = absent.intersection(previous_local or ())
-    if missing:
-        raise ValueError(
-            "后端源码缺少已发布的本地插件："
-            + "、".join(sorted(missing))
-            + "。请恢复这些插件；如需移除，请使用完整构建。"
-        )
-
-    def ignore(path, names):
-        skipped = {
-            name
-            for name in names
-            if name.startswith(".") or name == "__pycache__" or name.endswith(".pyc")
-        }
-        for name in set(names) - skipped:
-            child = Path(path) / name
-            if child.is_symlink() or not (child.is_dir() or child.is_file()):
-                raise ValueError(f"本地后端插件只能包含普通文件和目录：{child}")
-        return skipped
-
-    for name in sorted(local):
-        relative = Path("app/plugins") / name
-        path = source / relative
-        destination = target / relative
-        if (
-            not re.fullmatch(r"[a-z][a-z0-9_]*", name)
-            or any(item.is_symlink() for item in (path, path.parent, path.parent.parent))
-            or any(
-                item.is_symlink()
-                for item in (destination, destination.parent, destination.parent.parent)
-            )
-            or destination.exists()
-        ):
-            raise ValueError(f"无法安全纳入本地后端插件：{path}")
-        shutil.copytree(path, destination, symlinks=True, ignore=ignore)
-    return sorted(local)
-
-
-def validate_snapshot_mounts(root, target):
-    # Unlike is_mount(), mountinfo also shows bind mounts on the same filesystem.
-    lines = Path("/proc/self/mountinfo").read_text().splitlines()
-    if not lines:
-        raise ValueError("无法确认当前挂载。")
-    for line in lines:
-        fields = line.split()
-        if len(fields) < 5:
-            raise ValueError("无法确认当前挂载。")
-        mountpoint = Path(
-            re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), fields[4])
-        )
-        if mountpoint.is_relative_to(root) and (
-            mountpoint.is_relative_to(target) or target.is_relative_to(mountpoint)
-        ):
-            raise ValueError("旧快照或其目录存在独立挂载。")
-
-
-def validate_snapshot_tree(target, protected):
-    def identity(info):
-        return info.st_dev, info.st_ino
-
-    def fail_walk(error):
-        raise error
-
-    identities = {identity(path.stat()) for path in protected if path.exists()}
-    if any(identity(path.stat()) in identities for path in (target, *target.parents)):
-        raise ValueError("旧快照与受保护目录共享路径。")
-    for directory, dirs, files in os.walk(target, onerror=fail_walk):
-        for name in (*dirs, *files):
-            info = (Path(directory) / name).lstat()
-            if (
-                name == ".git"
-                or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
-                or identity(info) in identities
-            ):
-                raise ValueError("旧快照包含 Git、受保护路径或非普通文件。")
-
-
-def cleanup_legacy_backend_snapshot(store, previous, current):
-    if "backend_release" in previous:
-        return
-    target = backend_directory(store, previous)
-    try:
-        if (
-            store.var != store.root / "var"
-            or target.resolve(strict=True) != target
-            or not target.is_dir()
-            or not shutil.rmtree.avoids_symlink_attacks
-        ):
-            raise ValueError("旧快照不是此实例下的普通发布目录。")
-        marker = target.parent / "release.yaml"
-        if marker.is_symlink() or not marker.is_file() or read(marker) != previous:
-            raise ValueError("无法确认旧快照属于这次替换的发布版本。")
-
-        active_path, built_path = (store.var / name for name in ("active.yaml", "built.yaml"))
-        if any(path.is_symlink() or not path.is_file() for path in (active_path, built_path)):
-            raise ValueError("无法确认已保存的发布记录。")
-        active, built = read(active_path), read(built_path)
-        if active != current:
-            raise ValueError("运行版本记录已变更。")
-        protected = {store.path, store.runtime}
-        for release in (active, built):
-            backend = backend_directory(store, release).resolve()
-            if backend == target:
-                return
-            version = release.get("release")
-            if not valid_release_id(version):
-                raise ValueError("无法确认已保存的发布记录。")
-            release_path = store.var / "releases" / version
-            protected.update({backend, release_path / "frontend", release_path / "plugins"})
-        settings = store.doc["deployment"]
-        for role in ("backend", "frontend"):
-            for kind in ("source", "data"):
-                path = settings.get(f"{role}_{kind}")
-                if not isinstance(path, str) or not Path(path).is_absolute():
-                    raise ValueError("无法确认配置中的源码或数据路径。")
-                protected.add(Path(path))
-        protected = {path.resolve() for path in protected}
-        if any(target.is_relative_to(path) or path.is_relative_to(target) for path in protected):
-            raise ValueError("旧快照与运行产物、源码或数据目录重叠。")
-
-        validate_snapshot_mounts(store.root, target)
-        parent_stat, target_stat = target.parent.stat(), target.stat()
-        validate_snapshot_tree(target, protected)
-        parent_fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            if (
-                target.resolve(strict=True) != target
-                or not os.path.samestat(os.fstat(parent_fd), parent_stat)
-                or not os.path.samestat(
-                    os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False), target_stat
-                )
-            ):
-                raise ValueError("检查后旧快照目录已变更。")
-            shutil.rmtree(target.name, dir_fd=parent_fd)
-        finally:
-            os.close(parent_fd)
-    except (OSError, RuntimeError, ValueError) as error:
-        print(f"[backend] 旧后端快照未能清理：{target}；{error}", flush=True)
-    else:
-        print(f"[backend] 已清理替换下来的旧后端快照：{target}", flush=True)
 
 
 def update_backend(store):
@@ -807,22 +515,6 @@ def update_backend(store):
     else:
         print("[backend] 已保留此前构建、尚未启动的版本；start 仍会启动该版本。", flush=True)
     cleanup_legacy_backend_snapshot(store, active, candidate)
-
-
-def build_environment():
-    return {
-        k: v
-        for k, v in os.environ.items()
-        if k
-        not in {
-            "CONFIG_FILE",
-            "UV_PROJECT_ENVIRONMENT",
-            "VIRTUAL_ENV",
-            "EVERUNFOLD_PROJECT_ROOT",
-            "NODE_ENV",
-            "PLUGINS_DIRECTORY",
-        }
-    }
 
 
 def resolve_deployment_networks(store, release):
@@ -1247,30 +939,24 @@ def docker_probe(path):
     ensure_docker()
     ensure_networks(d)
     mirror_args = mirror_build_args(d, bootstrap=True)
-    fingerprint = hashlib.sha256(
-        (ROOT / "uv.lock").read_bytes()
-        + (ROOT / "pyproject.toml").read_bytes()
-        + (ROOT / "docker/uv-sync.sh").read_bytes()
-        + json.dumps(mirror_args).encode()
-        + (ROOT / "docker/setup.Dockerfile").read_bytes()
-        + (ROOT / "deploy/probe.py").read_bytes()
-    ).hexdigest()[:12]
-    image = "everunfold-setup:" + fingerprint
-    exists = subprocess.run(["docker", "image", "inspect", image], capture_output=True)
-    if exists.returncode:
-        execute(
-            [
-                "docker",
-                "build",
-                "--progress=plain",
-                *mirror_args,
-                "-t",
-                image,
-                "-f",
-                ROOT / "docker/setup.Dockerfile",
-                ROOT,
-            ]
-        )
+    with tempfile.TemporaryDirectory() as temp:
+        context = Path(temp)
+        image = prepare_context(ROOT, context, mirror_args)
+        exists = subprocess.run(["docker", "image", "inspect", image], capture_output=True)
+        if exists.returncode:
+            execute(
+                [
+                    "docker",
+                    "build",
+                    "--progress=plain",
+                    *mirror_args,
+                    "-t",
+                    image,
+                    "-f",
+                    context / "docker/setup.Dockerfile",
+                    context,
+                ]
+            )
     args = [*mount(path, "/probe", True)]
     if Path(d["backend_source"]).is_dir():
         args += mount(d["backend_source"], "/source/backend", True)

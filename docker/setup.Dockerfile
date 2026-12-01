@@ -12,5 +12,5 @@ ARG EVERUNFOLD_PYPI_INDEX
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=docker/uv-sync.sh,target=/tmp/uv-sync.sh \
     sh /tmp/uv-sync.sh
-COPY deploy/config_probes.py deploy/config_model.py deploy/config_validation.py deploy/probe.py deploy/storage.py ./
+COPY deploy/ ./
 ENTRYPOINT ["python", "probe.py"]

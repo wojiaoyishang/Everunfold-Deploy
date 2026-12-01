@@ -8,6 +8,7 @@ source_root=${SOURCE_ROOT:-/workspace}
 build_root=${BUILD_ROOT:-/build/work}
 output=${OUTPUT_ROOT:-/output}
 plugin_output=${PLUGIN_OUTPUT:-/plugins}
+workspace=
 export npm_config_cache=${npm_config_cache:-/build/npm-cache}
 
 build_log() {
@@ -23,16 +24,17 @@ validate_release() {
 
 prepare_source() {
   local kind=$1
-  local -a filters=(--exclude=/public/themes/)
-  if [[ "$kind" == host ]]; then filters+=(--exclude=/src/plugins/); fi
+  local -a filters=(--exclude=/public/themes)
+  if [[ "$kind" == host ]]; then filters+=(--exclude=/src/plugins); fi
 
   build_log "Copying sources from $source_root."
   mkdir -p "$build_root"
+  workspace=$(mktemp -d "$build_root/work.XXXXXXXX")
   cd "$source_root"
   rsync -rlt --safe-links "${filters[@]}" \
     src tools public package.json package-lock.json contracts.lock.json .npmrc .prettierrc.json \
-    next.config.ts tsconfig.json tsconfig.plugins.json "$build_root/"
-  cd "$build_root"
+    next.config.ts tsconfig.json tsconfig.plugins.json "$workspace/"
+  cd "$workspace"
 
   build_log "Installing locked npm dependencies; download cache: $npm_config_cache."
   bash "$script_dir/npm-ci.sh"
@@ -68,7 +70,6 @@ build() {
 }
 
 build_plugins() {
-  prepare_source plugins
   local -a arguments=()
   local name
   for name in "$@"; do
@@ -81,6 +82,7 @@ build_plugins() {
 
 report_build_exit() {
   local status=$?
+  if [[ -n "$workspace" ]]; then rm -rf -- "$workspace"; fi
   if (( status != 0 )); then
     printf '[build] Failed with exit code %s.\n' "$status" >&2
   fi
@@ -98,7 +100,15 @@ deploy() {
 
 case "${1:-deploy}" in
   build) trap report_build_exit EXIT; build "${2:-}" ;;
-  build-plugins) trap report_build_exit EXIT; shift; build_plugins "$@" ;;
+  build-all)
+    trap report_build_exit EXIT
+    build "${2:-}"
+    # Export the host before adding any plugin source to the shared dependencies.
+    rsync -rlt --safe-links --include='/src/' --include='/src/plugins/***' --exclude='*' \
+      "$source_root/" "$workspace/"
+    build_plugins
+    ;;
+  build-plugins) trap report_build_exit EXIT; shift; prepare_source plugins; build_plugins "$@" ;;
   deploy) deploy ;;
   *) exec "$@" ;;
 esac

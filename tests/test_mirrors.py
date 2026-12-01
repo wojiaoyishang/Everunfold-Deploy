@@ -15,7 +15,7 @@ from configure import configure
 from storage import Store
 
 
-def test_saved_sources_apply_to_image_and_both_frontend_builders(configured, monkeypatch):
+def test_saved_sources_apply_to_image_and_combined_frontend_builder(configured, monkeypatch):
     store = configured("docker")
     form = configure(store)
     fields = {item.key: item for item in form.fields}
@@ -54,7 +54,8 @@ def test_saved_sources_apply_to_image_and_both_frontend_builders(configured, mon
     assert f"{NODE_IMAGE}=registry.example.test/node:22.15.1-bookworm-slim" in builds
     assert f"{PYPI}=https://registry.example.test/pypi/simple" in builds
     assert all(not str(arg).startswith(f"{NPM}=") for arg in builds)
-    assert len(builders) == 2
+    assert len(builders) == 1
+    assert builders[0][-2:] == ["build-all", "frontend"]
     for command in builders:
         assert f"{NPM}=https://registry.example.test/npm/" in command
     context = builds[-1]

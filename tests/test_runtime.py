@@ -464,9 +464,10 @@ def test_starting_same_host_keeps_the_hot_updated_plugins(configured, monkeypatc
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("combined", [False, True])
 @pytest.mark.parametrize("plugins_fail", [False, True])
 def test_rebuild_frontend_uses_saved_image_and_stages_only_on_success(
-    configured, monkeypatch, plugins_fail
+    configured, monkeypatch, plugins_fail, combined
 ):
     import main
 
@@ -493,15 +494,20 @@ def test_rebuild_frontend_uses_saved_image_and_stages_only_on_success(
 
     def execute(args, **kwargs):
         calls.append(args)
+        if args[:3] == ["docker", "image", "inspect"] and "frontend-combined" in args[-2]:
+            return "1" if combined else ""
         if args[:2] == ["docker", "create"]:
             output = next(value for value in args if value.endswith(",target=/output"))
             stage = Path(output.removeprefix("type=bind,source=").removesuffix(",target=/output"))
-            if args[-2:] == ["build", "frontend"]:
+            if args[-1] == "frontend":
+                assert args[-2] == ("build-all" if combined else "build")
                 build_id = stage / "frontend/.next/BUILD_ID"
                 build_id.parent.mkdir(parents=True)
                 build_id.write_text("new frontend")
-                return "host-id"
-            assert args[-1] == "build-plugins"
+                if not combined:
+                    return "host-id"
+            else:
+                assert not combined and args[-1] == "build-plugins"
             (stage / "plugins/manifest.json").write_text("{}")
             return "plugin-id"
         if args[:3] == ["docker", "container", "inspect"]:
@@ -528,7 +534,7 @@ def test_rebuild_frontend_uses_saved_image_and_stages_only_on_success(
         assert (new_release / "backend/marker").read_text() == "original snapshot"
         assert (new_release / "frontend/.next/BUILD_ID").read_text() == "new frontend"
     builders = [args for args in calls if args[:2] == ["docker", "create"]]
-    assert len(builders) == 2
+    assert len(builders) == (1 if combined else 2)
     for args in builders:
         assert previous["image"] in args
         assert "FRONTEND_BUILD_WORKERS=" + deployment["build_workers"] in args

@@ -8,7 +8,8 @@ FROM ${EVERUNFOLD_PYTHON_IMAGE}
 LABEL org.opencontainers.image.title="Everunfold" \
       org.opencontainers.image.description="Everunfold frontend, API, Celery worker and scheduler" \
       org.opencontainers.image.source="https://github.com/wojiaoyishang/Everunfold-Deploy" \
-      org.everunfold.build.npm-mirror="1"
+      org.everunfold.build.npm-mirror="1" \
+      org.everunfold.build.frontend-combined="1"
 ARG BACKEND_REVISION
 ARG FRONTEND_REVISION
 LABEL org.everunfold.backend.revision=$BACKEND_REVISION \

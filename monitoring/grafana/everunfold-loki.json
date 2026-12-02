@@ -9848,6 +9848,376 @@
             }
           }
         }
+      },
+      "panel-80": {
+        "kind": "Panel",
+        "spec": {
+          "id": 80,
+          "title": "最近成功访问 · 2xx / 3xx",
+          "description": "最近 200 条完成的 2xx、3xx 请求，按时间倒序。采用 IP 和来源取自请求生效的代理策略。直连 IP 是应用的网络对端。打开原始日志可检查各转发头、代理信任状态和请求 ID。",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${ds_loki}"
+                      },
+                      "spec": {
+                        "expr": "{job=\"docker\",service_name=~\"(?i).*everunfold.*\",host=~`${host:regex}`} |= \"http_access\" | json eu_component=\"component\", eu_event=\"event\", eu_path=\"request_url\", eu_logger=\"logger\", eu_status=\"status\", eu_outcome=\"outcome\" | eu_event=\"http_access\" | eu_logger!=\"uvicorn.access\" | eu_component=~\"nodejs|fastapi\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_path!=\"\" | eu_outcome=\"completed\" | eu_status=~\"[23][0-9]{2}\" | keep host, service_name",
+                        "editorMode": "code",
+                        "queryType": "range",
+                        "instant": false,
+                        "range": true,
+                        "maxLines": 200,
+                        "direction": "backward"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [
+                {
+                  "kind": "Transformation",
+                  "group": "extractFields",
+                  "spec": {
+                    "options": {
+                      "source": "Line",
+                      "format": "json",
+                      "replace": false
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "extractFields",
+                  "spec": {
+                    "options": {
+                      "source": "labels",
+                      "format": "json",
+                      "replace": false
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "filterFieldsByName",
+                  "spec": {
+                    "options": {
+                      "include": {
+                        "names": [
+                          "Time",
+                          "request_url",
+                          "status",
+                          "client_ip",
+                          "client_ip_source",
+                          "peer_ip",
+                          "Line",
+                          "duration_ms",
+                          "method",
+                          "node_id",
+                          "host",
+                          "component"
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "organize",
+                  "spec": {
+                    "options": {
+                      "excludeByName": {},
+                      "indexByName": {
+                        "Time": 0,
+                        "request_url": 1,
+                        "status": 2,
+                        "client_ip": 3,
+                        "client_ip_source": 4,
+                        "peer_ip": 5,
+                        "Line": 6,
+                        "duration_ms": 7,
+                        "method": 8,
+                        "node_id": 9,
+                        "host": 10,
+                        "component": 11
+                      },
+                      "renameByName": {
+                        "Time": "Loki 时间",
+                        "request_url": "请求路径",
+                        "status": "状态码",
+                        "client_ip": "采用 IP",
+                        "client_ip_source": "采用来源",
+                        "peer_ip": "直连 IP",
+                        "Line": "原始日志（含转发头）",
+                        "duration_ms": "耗时 (ms)",
+                        "method": "方法",
+                        "node_id": "节点",
+                        "host": "服务器",
+                        "component": "组件"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "table",
+            "version": "13.3.1",
+            "spec": {
+              "options": {
+                "showHeader": true,
+                "cellHeight": "sm",
+                "footer": {
+                  "show": false
+                },
+                "sortBy": [
+                  {
+                    "displayName": "Loki 时间",
+                    "desc": true
+                  }
+                ],
+                "enablePagination": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false
+                  },
+                  "noValue": "—"
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Loki 时间"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 166
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "状态码"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 73
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-text"
+                        }
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 200,
+                              "to": 299,
+                              "result": {
+                                "color": "green",
+                                "index": 0
+                              }
+                            }
+                          },
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 400,
+                              "to": 499,
+                              "result": {
+                                "color": "orange",
+                                "index": 1
+                              }
+                            }
+                          },
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 500,
+                              "to": 599,
+                              "result": {
+                                "color": "red",
+                                "index": 2
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "耗时 (ms)"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 96
+                      },
+                      {
+                        "id": "unit",
+                        "value": "suffix: ms"
+                      },
+                      {
+                        "id": "decimals",
+                        "value": 1
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "方法"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 64
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "请求路径"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 220
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "auto",
+                          "inspect": true
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "节点"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 145
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "服务器"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 150
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "采用 IP"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 150
+                      },
+                      {
+                        "id": "custom.inspect",
+                        "value": true
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "采用来源"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 118
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "直连 IP"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 150
+                      },
+                      {
+                        "id": "custom.inspect",
+                        "value": true
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "原始日志（含转发头）"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 160
+                      },
+                      {
+                        "id": "custom.inspect",
+                        "value": true
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "json-view"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "layout": {
@@ -9920,6 +10290,33 @@
                                   "element": {
                                     "kind": "ElementReference",
                                     "name": "panel-4"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "kind": "RowsLayoutRow",
+                      "spec": {
+                        "title": "最近访问",
+                        "collapse": false,
+                        "layout": {
+                          "kind": "GridLayout",
+                          "spec": {
+                            "items": [
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 24,
+                                  "height": 10,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-80"
                                   }
                                 }
                               }

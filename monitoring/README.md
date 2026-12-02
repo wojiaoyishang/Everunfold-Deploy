@@ -62,6 +62,8 @@ docker compose -f compose.collectors.yaml --profile celery up -d celery-exporter
 JSON 使用 `job="docker"`、包含 `everunfold` 的 `service_name` 以及 `host` 选择日志。
 按现有采集标签确认匹配范围。页面内 LogQL 输入框支持过滤阶段，时间和服务器沿用仪表盘选择。
 
+在「总览 → 最近访问」可以查看最近 200 条完成的 2xx、3xx 请求，包含前端页面和后端 API。列表按时间倒序显示路径、状态码和耗时。「采用 IP」「采用来源」显示请求当时策略选出的地址与来源；若策略没有选中地址，IP 留空。「直连 IP」显示应用看到的网络对端。在「原始日志（含转发头）」中打开单元格，可以核对该请求的代理信任状态、各转发头的原始地址、User-Agent 和请求 ID。比如采用来源为 `peer` 时，日志中的 `x_forwarded_for` 仍是请求头声明的地址。默认「HTTP 口径 → 应用请求」排除健康检查、内部接口、指标端点及常见框架静态资源，仍包含公开的 `/v1/…`。选择「全部请求」可以在同一张表查看成功的探针和同步访问。「日志详情」保留所有级别和事件，可按请求 ID 追查失败、中断或同一时段的任务。
+
 「业务事件」优先展示登录、评论和通知。登录失败表显示尝试用户名、真实客户端 IP 与浏览器。
 邮件投递表显示结果、收件域名、发送配置 ID 与耗时。文章、说说、页面与排期在折叠区。
 部署新版后端后，通过现有部署流程同步后端插件目录并启动 API 和 Worker。
@@ -81,6 +83,22 @@ JSON 使用 `job="docker"`、包含 `everunfold` 的 `service_name` 以及 `host
 ~~~
 
 查看本地日志时也可将输出传给 `python deploy/log_view.py`，它会把 JSON 转成易读的行并保留普通文本。
+
+### 独立前端接入 Loki
+
+独立前端的 HTTP 访问写在该节点的 Docker 日志中。每个尚无采集器的独立前端可以使用本目录的 Alloy 配置。它按容器标签发现前端，保留成功访问、重定向和错误，重启后从持久卷中的位置继续采集。在已有采集器覆盖的主机上沿用该采集器即可。
+
+在部署目录放入 `compose.frontend-logs.yaml` 和 `frontend-access.alloy`。在同一目录的 `.env` 设置 `MONITOR_HOST` 为 Grafana 中显示的主机名。Loki 在同机时默认通过回环地址投递；其他部署可将 `LOKI_PUSH_URL` 设置为已有的私有写入入口。执行下列命令启动采集器。
+
+~~~sh
+docker compose -p everunfold-observability -f compose.frontend-logs.yaml up -d
+~~~
+
+采集器的管理端口仅监听 `127.0.0.1:12346`。在 Grafana Explore 中可按主机查看最近成功的应用访问。移除路径过滤可同时查看探针和指标请求。
+
+~~~logql
+{job="docker", service_name=~"(?i).*everunfold.*"} | json | __error__="" | event="http_access" | outcome="completed" | status >= 200 | status < 400 | request_url!~"/(internal|health|metrics)(/.*)?"
+~~~
 
 ### 请求来源
 

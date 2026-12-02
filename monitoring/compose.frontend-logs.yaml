@@ -1,0 +1,19 @@
+services:
+  frontend-logs:
+    image: grafana/alloy:v1.22.0
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      MONITOR_HOST: ${MONITOR_HOST:?Set MONITOR_HOST to the node hostname}
+      LOKI_PUSH_URL: ${LOKI_PUSH_URL:-http://127.0.0.1:3100/loki/api/v1/push}
+    command:
+      - run
+      - --server.http.listen-addr=127.0.0.1:12346
+      - --storage.path=/var/lib/alloy
+      - /etc/alloy/frontend.alloy
+    volumes:
+      - ./frontend-access.alloy:/etc/alloy/frontend.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - frontend-log-positions:/var/lib/alloy
+volumes:
+  frontend-log-positions:

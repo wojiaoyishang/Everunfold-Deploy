@@ -1,0 +1,31 @@
+// Only standalone Everunfold frontends. The host's existing collector may own other services.
+discovery.docker "frontend" {
+  host = "unix:///var/run/docker.sock"
+  filter {
+    name   = "label"
+    values = ["org.everunfold.component=frontend"]
+  }
+}
+
+discovery.relabel "frontend" {
+  targets = []
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "service_name"
+  }
+}
+
+loki.source.docker "frontend" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.frontend.targets
+  relabel_rules = discovery.relabel.frontend.rules
+  labels        = { job = "docker", host = sys.env("MONITOR_HOST") }
+  forward_to    = [loki.write.collector.receiver]
+}
+
+loki.write "collector" {
+  endpoint {
+    url = sys.env("LOKI_PUSH_URL")
+  }
+}

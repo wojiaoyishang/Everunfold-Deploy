@@ -2,6 +2,12 @@
 
 更新时间为 2026-12-02。
 
+## 成功 HTTP 访问与客户端地址
+
+[最近成功访问表](../../monitoring/grafana/everunfold-loki.json)按请求列出策略采用的 IP、来源和直连 IP。原始日志单元格收纳转发头、代理信任状态和请求 ID。默认视图覆盖已完成的 2xx、3xx 应用请求，可以切换口径查看探针。在隔离的 Loki 实例写入 Node.js 和 FastAPI 样本，验证直连回退、受信代理、未采纳任何地址及 HTTP 口径筛选；用 Grafana 13.3.1 导入仪表盘并在浏览器核对表格字段。
+
+[独立前端采集器](../../monitoring/frontend-access.alloy)通过 `org.everunfold.component=frontend` 标签发现 Docker 容器，持续跟踪其日志，包含成功访问、重定向和错误。现场通过本机回环入口写入 Loki，已观察到主节点与独立前端的访问日志。[采集与地址字段说明](../../monitoring/README.md)
+
 ## 后端插件预检
 
 Docker 仅更新后端时，用候选后端的 `tools.register_backend_plugins --deployment` 只读检查清单。某个插件的元数据出错时继续切换，部署准备保留现有登记。普通手动检查保留严格校验。数据库、Redis 或预检容器失败时，当前容器继续服务。详见[部署说明](../../docker/README.md)。

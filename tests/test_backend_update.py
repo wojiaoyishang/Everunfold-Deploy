@@ -482,3 +482,20 @@ def test_full_snapshot_keeps_plugin_asset_symlinks_non_public(tmp_path):
     output = tmp_path / "release"
     operations.snapshot_backend(source, output)
     assert (output / "app/plugins/example/assets/leak.pdf").is_symlink()
+
+
+def test_full_plugin_publish_replaces_mutable_files_and_keeps_compiled_entries(tmp_path):
+    release = tmp_path / "release"
+    installed = tmp_path / "installed"
+    put(release / "example/manifest.json", "{}")
+    put(release / "example/assets/files/guide.pdf", "current")
+    put(installed / "example/assets/files/deleted.pdf", "old")
+    old_entry = put(installed / "example/browser.old.mjs", "old module")
+    operations.publish_plugins(release, installed)
+    assert (installed / "example/assets/files/guide.pdf").read_text() == "current"
+    assert not (installed / "example/assets/files/deleted.pdf").exists()
+    assert old_entry.is_file()
+    (release / "example/assets/files/guide.pdf").unlink()
+    operations.publish_plugins(release, installed)
+    assert not (installed / "example/assets/files/guide.pdf").exists()
+    assert old_entry.is_file()

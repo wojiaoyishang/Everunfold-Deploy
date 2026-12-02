@@ -762,17 +762,41 @@ def trigger_sync(store):
 
 
 def publish_plugins(source, target):
-    # Package files have content hashes; manifests are replaced atomically last.
     target.mkdir(parents=True, exist_ok=True)
-    paths = sorted(Path(source).rglob("*"), key=lambda p: (p.name == "manifest.json", str(p)))
-    for path in paths:
-        if not path.is_file():
-            continue
-        destination = target / path.relative_to(source)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        temp = destination.with_name("." + destination.name + ".new")
-        shutil.copy2(path, temp)
-        os.replace(temp, destination)
+    source = Path(source)
+    packages = sorted(p.parent for p in source.glob("*/manifest.json") if p.is_file())
+    # Author-owned files use stable names. Replace each tree so deleted files disappear.
+    with tempfile.TemporaryDirectory(prefix=".public-plugin-assets-", dir=target) as work:
+        staging = Path(work)
+        for package in packages:
+            assets = package / "assets"
+            if assets.is_dir() and not assets.is_symlink():
+                shutil.copytree(assets, staging / package.name, symlinks=True)
+        for package in packages:
+            destination = target / package.name
+            destination.mkdir(parents=True, exist_ok=True)
+            assets = destination / "assets"
+            previous = staging / (package.name + ".old")
+            if assets.exists() or assets.is_symlink():
+                assets.rename(previous)
+            try:
+                replacement = staging / package.name
+                if replacement.exists():
+                    replacement.rename(assets)
+            except OSError:
+                if previous.exists() or previous.is_symlink():
+                    previous.rename(assets)
+                raise
+    # Older content-addressed entries can still be used by open browser sessions.
+    for package in packages:
+        files = sorted(package.iterdir(), key=lambda p: (p.name == "manifest.json", p.name))
+        for path in files:
+            if path.is_symlink() or not path.is_file():
+                continue
+            destination = target / package.name / path.name
+            temp = destination.with_name("." + destination.name + ".new")
+            shutil.copy2(path, temp)
+            os.replace(temp, destination)
 
 
 def restart_container(store):

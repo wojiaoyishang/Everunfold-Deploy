@@ -87,7 +87,7 @@ def prepare(layout, initialize=False):
 
 def register_backend_plugins(layout):
     print("[plugins] 同步当前后端版本的插件清单……", flush=True)
-    run_backend(layout, ["-m", "tools.register_backend_plugins", "--apply"])
+    run_backend(layout, ["-m", "tools.register_backend_plugins", "--apply", "--deployment"])
 
 
 def trigger_sync(layout):

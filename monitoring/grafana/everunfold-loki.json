@@ -7,7 +7,7 @@
   },
   "spec": {
     "title": "Everunfold · 日志监控",
-    "description": "按服务诊断 HTTP 和任务，按业务观察登录、评论和通知，在日志详情使用 LogQL 定位。",
+    "description": "总览按前后端公网入口显示 HTTP 结果，再按应用错误码和上传回执追查失败。各组件页保留进程访问与任务统计。",
     "tags": [
       "everunfold",
       "loki",
@@ -73,11 +73,11 @@
             "spec": {
               "type": 1,
               "label": "host",
-              "stream": "{job=\"docker\",service_name=~\"(?i).*everunfold.*\"}",
+              "stream": "{job=~\"docker|everunfold-edge\",service_name=~\"(?i).*everunfold.*\"}",
               "refId": "LokiVariableQueryEditor-VariableQuery"
             }
           },
-          "definition": "label_values({job=\"docker\",service_name=~\"(?i).*everunfold.*\"}, host)",
+          "definition": "label_values({job=~\"docker|everunfold-edge\",service_name=~\"(?i).*everunfold.*\"}, host)",
           "current": {
             "text": [
               "All"
@@ -10218,6 +10218,1550 @@
             }
           }
         }
+      },
+      "panel-81": {
+        "kind": "Panel",
+        "spec": {
+          "id": 81,
+          "title": "前端成功",
+          "description": "该公网入口在所选时段的请求数。HTTP 2xx 或 3xx。统计仅使用代理日志。",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${ds_loki}"
+                      },
+                      "spec": {
+                        "expr": "sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"frontend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[23][0-9]{2}\" | keep eu_event [$__range])) or (0 * sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"frontend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[1-5][0-9]{2}\" | keep eu_event [$__range])))",
+                        "editorMode": "code",
+                        "queryType": "instant",
+                        "instant": true,
+                        "range": false
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.3.1",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                },
+                "orientation": "horizontal",
+                "textMode": "value",
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "wideLayout": true,
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "locale",
+                  "min": 0,
+                  "noValue": "—",
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "#C7D0DE"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "#CCD4DF"
+                      }
+                    ]
+                  },
+                  "decimals": 0
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-82": {
+        "kind": "Panel",
+        "spec": {
+          "id": 82,
+          "title": "前端拒绝或失败",
+          "description": "该公网入口在所选时段的请求数。HTTP 4xx 或 5xx，499 单列。统计仅使用代理日志。",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${ds_loki}"
+                      },
+                      "spec": {
+                        "expr": "sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"frontend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[45][0-9]{2}\" | eu_status!=\"499\" | keep eu_event [$__range])) or (0 * sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"frontend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[1-5][0-9]{2}\" | keep eu_event [$__range])))",
+                        "editorMode": "code",
+                        "queryType": "instant",
+                        "instant": true,
+                        "range": false
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.3.1",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                },
+                "orientation": "horizontal",
+                "textMode": "value",
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "wideLayout": true,
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "locale",
+                  "min": 0,
+                  "noValue": "—",
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "#C7D0DE"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "#CCD4DF"
+                      }
+                    ]
+                  },
+                  "decimals": 0
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-83": {
+        "kind": "Panel",
+        "spec": {
+          "id": 83,
+          "title": "前端客户端断开",
+          "description": "该公网入口在所选时段的请求数。HTTP 499，请求完成前客户端关闭连接。统计仅使用代理日志。",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${ds_loki}"
+                      },
+                      "spec": {
+                        "expr": "sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"frontend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=\"499\" | keep eu_event [$__range])) or (0 * sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"frontend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[1-5][0-9]{2}\" | keep eu_event [$__range])))",
+                        "editorMode": "code",
+                        "queryType": "instant",
+                        "instant": true,
+                        "range": false
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.3.1",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                },
+                "orientation": "horizontal",
+                "textMode": "value",
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "wideLayout": true,
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "locale",
+                  "min": 0,
+                  "noValue": "—",
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "#C7D0DE"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "#CCD4DF"
+                      }
+                    ]
+                  },
+                  "decimals": 0
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-84": {
+        "kind": "Panel",
+        "spec": {
+          "id": 84,
+          "title": "后端成功",
+          "description": "该公网入口在所选时段的请求数。HTTP 2xx 或 3xx。统计仅使用代理日志。",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${ds_loki}"
+                      },
+                      "spec": {
+                        "expr": "sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"backend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[23][0-9]{2}\" | keep eu_event [$__range])) or (0 * sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"backend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[1-5][0-9]{2}\" | keep eu_event [$__range])))",
+                        "editorMode": "code",
+                        "queryType": "instant",
+                        "instant": true,
+                        "range": false
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.3.1",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                },
+                "orientation": "horizontal",
+                "textMode": "value",
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "wideLayout": true,
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "locale",
+                  "min": 0,
+                  "noValue": "—",
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "#C7D0DE"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "#CCD4DF"
+                      }
+                    ]
+                  },
+                  "decimals": 0
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-85": {
+        "kind": "Panel",
+        "spec": {
+          "id": 85,
+          "title": "后端拒绝或失败",
+          "description": "该公网入口在所选时段的请求数。HTTP 4xx 或 5xx，499 单列。统计仅使用代理日志。",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${ds_loki}"
+                      },
+                      "spec": {
+                        "expr": "sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"backend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[45][0-9]{2}\" | eu_status!=\"499\" | keep eu_event [$__range])) or (0 * sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"backend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[1-5][0-9]{2}\" | keep eu_event [$__range])))",
+                        "editorMode": "code",
+                        "queryType": "instant",
+                        "instant": true,
+                        "range": false
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.3.1",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                },
+                "orientation": "horizontal",
+                "textMode": "value",
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "wideLayout": true,
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "locale",
+                  "min": 0,
+                  "noValue": "—",
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "#C7D0DE"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "#CCD4DF"
+                      }
+                    ]
+                  },
+                  "decimals": 0
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-86": {
+        "kind": "Panel",
+        "spec": {
+          "id": 86,
+          "title": "后端客户端断开",
+          "description": "该公网入口在所选时段的请求数。HTTP 499，请求完成前客户端关闭连接。统计仅使用代理日志。",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${ds_loki}"
+                      },
+                      "spec": {
+                        "expr": "sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"backend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=\"499\" | keep eu_event [$__range])) or (0 * sum(count_over_time({job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=\"backend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[1-5][0-9]{2}\" | keep eu_event [$__range])))",
+                        "editorMode": "code",
+                        "queryType": "instant",
+                        "instant": true,
+                        "range": false
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.3.1",
+            "spec": {
+              "options": {
+                "reduceOptions": {
+                  "calcs": [
+                    "lastNotNull"
+                  ],
+                  "fields": "",
+                  "values": false
+                },
+                "orientation": "horizontal",
+                "textMode": "value",
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "center",
+                "wideLayout": true,
+                "showPercentChange": false
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "locale",
+                  "min": 0,
+                  "noValue": "—",
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "#C7D0DE"
+                  },
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "#CCD4DF"
+                      }
+                    ]
+                  },
+                  "decimals": 0
+                },
+                "overrides": []
+              }
+            }
+          }
+        }
+      },
+      "panel-87": {
+        "kind": "Panel",
+        "spec": {
+          "id": 87,
+          "title": "公网成功访问",
+          "description": "按时间倒序显示最近 200 次 HTTP 2xx、3xx 访问。入口标签 frontend 表示前端，backend 表示后端。",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${ds_loki}"
+                      },
+                      "spec": {
+                        "expr": "{job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=~\"frontend|backend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[23][0-9]{2}\" | keep host, side",
+                        "editorMode": "code",
+                        "queryType": "range",
+                        "instant": false,
+                        "range": true,
+                        "maxLines": 200,
+                        "direction": "backward"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [
+                {
+                  "kind": "Transformation",
+                  "group": "extractFields",
+                  "spec": {
+                    "options": {
+                      "source": "Line",
+                      "format": "json",
+                      "replace": false
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "extractFields",
+                  "spec": {
+                    "options": {
+                      "source": "labels",
+                      "format": "json",
+                      "replace": false
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "filterFieldsByName",
+                  "spec": {
+                    "options": {
+                      "include": {
+                        "names": [
+                          "Time",
+                          "side",
+                          "host",
+                          "method",
+                          "request_url",
+                          "status",
+                          "duration_s",
+                          "peer"
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "organize",
+                  "spec": {
+                    "options": {
+                      "excludeByName": {},
+                      "indexByName": {
+                        "Time": 0,
+                        "side": 1,
+                        "host": 2,
+                        "method": 3,
+                        "request_url": 4,
+                        "status": 5,
+                        "duration_s": 6,
+                        "peer": 7
+                      },
+                      "renameByName": {
+                        "Time": "Loki 时间",
+                        "side": "入口",
+                        "host": "服务器",
+                        "method": "方法",
+                        "request_url": "请求路径",
+                        "status": "状态码",
+                        "duration_s": "耗时",
+                        "peer": "直连 IP"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "table",
+            "version": "13.3.1",
+            "spec": {
+              "options": {
+                "showHeader": true,
+                "cellHeight": "sm",
+                "footer": {
+                  "show": false
+                },
+                "sortBy": [
+                  {
+                    "displayName": "Loki 时间",
+                    "desc": true
+                  }
+                ],
+                "enablePagination": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false
+                  },
+                  "noValue": "—"
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Loki 时间"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 166
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "状态码"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 73
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-text"
+                        }
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 200,
+                              "to": 299,
+                              "result": {
+                                "color": "green",
+                                "index": 0
+                              }
+                            }
+                          },
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 400,
+                              "to": 499,
+                              "result": {
+                                "color": "orange",
+                                "index": 1
+                              }
+                            }
+                          },
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 500,
+                              "to": 599,
+                              "result": {
+                                "color": "red",
+                                "index": 2
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "方法"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 64
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "请求路径"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 220
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "auto",
+                          "inspect": true
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "服务器"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 150
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "直连 IP"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 150
+                      },
+                      {
+                        "id": "custom.inspect",
+                        "value": true
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "耗时"
+                    },
+                    "properties": [
+                      {
+                        "id": "unit",
+                        "value": "s"
+                      },
+                      {
+                        "id": "decimals",
+                        "value": 3
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 105
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-88": {
+        "kind": "Panel",
+        "spec": {
+          "id": 88,
+          "title": "公网拒绝、失败与客户端断开",
+          "description": "最近 200 次 HTTP 4xx 或 5xx。499 表示客户端提前断开，应用可能尚未收到该请求。",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${ds_loki}"
+                      },
+                      "spec": {
+                        "expr": "{job=\"everunfold-edge\",service_name=\"everunfold-edge\",host=~`${host:regex}`,side=~\"frontend|backend\"} |= \"http_access\" | json eu_event=\"event\", eu_path=\"request_url\", eu_status=\"status\" | eu_event=\"http_access\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | eu_status=~\"[45][0-9]{2}\" | keep host, side",
+                        "editorMode": "code",
+                        "queryType": "range",
+                        "instant": false,
+                        "range": true,
+                        "maxLines": 200,
+                        "direction": "backward"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [
+                {
+                  "kind": "Transformation",
+                  "group": "extractFields",
+                  "spec": {
+                    "options": {
+                      "source": "Line",
+                      "format": "json",
+                      "replace": false
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "extractFields",
+                  "spec": {
+                    "options": {
+                      "source": "labels",
+                      "format": "json",
+                      "replace": false
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "filterFieldsByName",
+                  "spec": {
+                    "options": {
+                      "include": {
+                        "names": [
+                          "Time",
+                          "side",
+                          "host",
+                          "method",
+                          "request_url",
+                          "status",
+                          "duration_s",
+                          "peer"
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "organize",
+                  "spec": {
+                    "options": {
+                      "excludeByName": {},
+                      "indexByName": {
+                        "Time": 0,
+                        "side": 1,
+                        "host": 2,
+                        "method": 3,
+                        "request_url": 4,
+                        "status": 5,
+                        "duration_s": 6,
+                        "peer": 7
+                      },
+                      "renameByName": {
+                        "Time": "Loki 时间",
+                        "side": "入口",
+                        "host": "服务器",
+                        "method": "方法",
+                        "request_url": "请求路径",
+                        "status": "状态码",
+                        "duration_s": "耗时",
+                        "peer": "直连 IP"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "table",
+            "version": "13.3.1",
+            "spec": {
+              "options": {
+                "showHeader": true,
+                "cellHeight": "sm",
+                "footer": {
+                  "show": false
+                },
+                "sortBy": [
+                  {
+                    "displayName": "Loki 时间",
+                    "desc": true
+                  }
+                ],
+                "enablePagination": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false
+                  },
+                  "noValue": "—"
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Loki 时间"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 166
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "状态码"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 73
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-text"
+                        }
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 200,
+                              "to": 299,
+                              "result": {
+                                "color": "green",
+                                "index": 0
+                              }
+                            }
+                          },
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 400,
+                              "to": 499,
+                              "result": {
+                                "color": "orange",
+                                "index": 1
+                              }
+                            }
+                          },
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 500,
+                              "to": 599,
+                              "result": {
+                                "color": "red",
+                                "index": 2
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "方法"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 64
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "请求路径"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 220
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "auto",
+                          "inspect": true
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "服务器"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 150
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "直连 IP"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 150
+                      },
+                      {
+                        "id": "custom.inspect",
+                        "value": true
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "耗时"
+                    },
+                    "properties": [
+                      {
+                        "id": "unit",
+                        "value": "s"
+                      },
+                      {
+                        "id": "decimals",
+                        "value": 3
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 105
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-89": {
+        "kind": "Panel",
+        "spec": {
+          "id": 89,
+          "title": "应用请求失败",
+          "description": "前端与后端进程上报的业务错误码；按请求标识比对同一访问，媒体回执可关联后续步骤。",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${ds_loki}"
+                      },
+                      "spec": {
+                        "expr": "{job=\"docker\",service_name=~\"(?i).*everunfold.*\",host=~`${host:regex}`} |= \"http_access\" | json eu_event=\"event\", eu_component=\"component\", eu_logger=\"logger\", eu_code=\"error_code\", eu_path=\"request_url\" | eu_event=\"http_access\" | eu_component=~\"nodejs|fastapi\" | eu_logger!=\"uvicorn.access\" | eu_code!=\"\" | eu_path!~`${http_exclude:raw}` | __error__=\"\" | keep host, service_name",
+                        "editorMode": "code",
+                        "queryType": "range",
+                        "instant": false,
+                        "range": true,
+                        "maxLines": 200,
+                        "direction": "backward"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [
+                {
+                  "kind": "Transformation",
+                  "group": "extractFields",
+                  "spec": {
+                    "options": {
+                      "source": "Line",
+                      "format": "json",
+                      "replace": false
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "extractFields",
+                  "spec": {
+                    "options": {
+                      "source": "labels",
+                      "format": "json",
+                      "replace": false
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "filterFieldsByName",
+                  "spec": {
+                    "options": {
+                      "include": {
+                        "names": [
+                          "Time",
+                          "component",
+                          "host",
+                          "method",
+                          "request_url",
+                          "status",
+                          "error_code",
+                          "error_reason",
+                          "error_type",
+                          "cause_code",
+                          "request_id",
+                          "receipt_id"
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "organize",
+                  "spec": {
+                    "options": {
+                      "excludeByName": {},
+                      "indexByName": {
+                        "Time": 0,
+                        "component": 1,
+                        "host": 2,
+                        "method": 3,
+                        "request_url": 4,
+                        "status": 5,
+                        "error_code": 6,
+                        "error_reason": 7,
+                        "error_type": 8,
+                        "cause_code": 9,
+                        "request_id": 10,
+                        "receipt_id": 11
+                      },
+                      "renameByName": {
+                        "Time": "Loki 时间",
+                        "component": "组件",
+                        "host": "服务器",
+                        "method": "方法",
+                        "request_url": "请求路径",
+                        "status": "状态码",
+                        "error_code": "业务错误码",
+                        "error_reason": "原因",
+                        "error_type": "异常类型",
+                        "cause_code": "底层原因",
+                        "request_id": "请求标识",
+                        "receipt_id": "上传回执"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "table",
+            "version": "13.3.1",
+            "spec": {
+              "options": {
+                "showHeader": true,
+                "cellHeight": "sm",
+                "footer": {
+                  "show": false
+                },
+                "sortBy": [
+                  {
+                    "displayName": "Loki 时间",
+                    "desc": true
+                  }
+                ],
+                "enablePagination": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false
+                  },
+                  "noValue": "—"
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Loki 时间"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 166
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "状态码"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 73
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "color-text"
+                        }
+                      },
+                      {
+                        "id": "mappings",
+                        "value": [
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 200,
+                              "to": 299,
+                              "result": {
+                                "color": "green",
+                                "index": 0
+                              }
+                            }
+                          },
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 400,
+                              "to": 499,
+                              "result": {
+                                "color": "orange",
+                                "index": 1
+                              }
+                            }
+                          },
+                          {
+                            "type": "range",
+                            "options": {
+                              "from": 500,
+                              "to": 599,
+                              "result": {
+                                "color": "red",
+                                "index": 2
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "方法"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 64
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "请求路径"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 220
+                      },
+                      {
+                        "id": "custom.cellOptions",
+                        "value": {
+                          "type": "auto",
+                          "inspect": true
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "服务器"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 150
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "panel-90": {
+        "kind": "Panel",
+        "spec": {
+          "id": 90,
+          "title": "媒体上传步骤失败",
+          "description": "异步步骤失败仍可发生在 HTTP 200 之后。按上传回执查询节点确认进度，failure_policy 表示保留原件或回滚本次上传。",
+          "links": [],
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "refId": "A",
+                    "hidden": false,
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "loki",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "${ds_loki}"
+                      },
+                      "spec": {
+                        "expr": "{job=\"docker\",service_name=~\"(?i).*everunfold.*\",host=~`${host:regex}`} |= \"media_upload_step_failed\" | json eu_event=\"event\", eu_component=\"component\" | eu_event=\"media_upload_step_failed\" | eu_component=~\"fastapi|celery\" | __error__=\"\" | keep host, service_name",
+                        "editorMode": "code",
+                        "queryType": "range",
+                        "instant": false,
+                        "range": true,
+                        "maxLines": 200,
+                        "direction": "backward"
+                      }
+                    }
+                  }
+                }
+              ],
+              "transformations": [
+                {
+                  "kind": "Transformation",
+                  "group": "extractFields",
+                  "spec": {
+                    "options": {
+                      "source": "Line",
+                      "format": "json",
+                      "replace": false
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "extractFields",
+                  "spec": {
+                    "options": {
+                      "source": "labels",
+                      "format": "json",
+                      "replace": false
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "filterFieldsByName",
+                  "spec": {
+                    "options": {
+                      "include": {
+                        "names": [
+                          "Time",
+                          "host",
+                          "step",
+                          "reason",
+                          "failure_policy",
+                          "completed",
+                          "total",
+                          "receipt_id",
+                          "asset_id"
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "kind": "Transformation",
+                  "group": "organize",
+                  "spec": {
+                    "options": {
+                      "excludeByName": {},
+                      "indexByName": {
+                        "Time": 0,
+                        "host": 1,
+                        "step": 2,
+                        "reason": 3,
+                        "failure_policy": 4,
+                        "completed": 5,
+                        "total": 6,
+                        "receipt_id": 7,
+                        "asset_id": 8
+                      },
+                      "renameByName": {
+                        "Time": "Loki 时间",
+                        "host": "服务器",
+                        "step": "上传步骤",
+                        "reason": "失败原因",
+                        "failure_policy": "处理策略",
+                        "completed": "已完成",
+                        "total": "总数",
+                        "receipt_id": "上传回执",
+                        "asset_id": "媒体标识"
+                      }
+                    }
+                  }
+                }
+              ],
+              "queryOptions": {}
+            }
+          },
+          "vizConfig": {
+            "kind": "VizConfig",
+            "group": "table",
+            "version": "13.3.1",
+            "spec": {
+              "options": {
+                "showHeader": true,
+                "cellHeight": "sm",
+                "footer": {
+                  "show": false
+                },
+                "sortBy": [
+                  {
+                    "displayName": "Loki 时间",
+                    "desc": true
+                  }
+                ],
+                "enablePagination": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "custom": {
+                    "align": "auto",
+                    "cellOptions": {
+                      "type": "auto"
+                    },
+                    "inspect": false
+                  },
+                  "noValue": "—"
+                },
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "Loki 时间"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 166
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "服务器"
+                    },
+                    "properties": [
+                      {
+                        "id": "custom.width",
+                        "value": 150
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "layout": {
@@ -10235,7 +11779,179 @@
                     {
                       "kind": "RowsLayoutRow",
                       "spec": {
-                        "title": "所选时段 · HTTP",
+                        "title": "公网入口",
+                        "collapse": false,
+                        "layout": {
+                          "kind": "GridLayout",
+                          "spec": {
+                            "items": [
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 4,
+                                  "height": 4,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-81"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 4,
+                                  "y": 0,
+                                  "width": 4,
+                                  "height": 4,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-82"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 8,
+                                  "y": 0,
+                                  "width": 4,
+                                  "height": 4,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-83"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 12,
+                                  "y": 0,
+                                  "width": 4,
+                                  "height": 4,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-84"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 16,
+                                  "y": 0,
+                                  "width": 4,
+                                  "height": 4,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-85"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 20,
+                                  "y": 0,
+                                  "width": 4,
+                                  "height": 4,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-86"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "kind": "RowsLayoutRow",
+                      "spec": {
+                        "title": "公网最近访问",
+                        "collapse": false,
+                        "layout": {
+                          "kind": "GridLayout",
+                          "spec": {
+                            "items": [
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 24,
+                                  "height": 8,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-87"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 0,
+                                  "y": 8,
+                                  "width": 24,
+                                  "height": 8,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-88"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "kind": "RowsLayoutRow",
+                      "spec": {
+                        "title": "应用失败",
+                        "collapse": false,
+                        "layout": {
+                          "kind": "GridLayout",
+                          "spec": {
+                            "items": [
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 0,
+                                  "y": 0,
+                                  "width": 24,
+                                  "height": 8,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-89"
+                                  }
+                                }
+                              },
+                              {
+                                "kind": "GridLayoutItem",
+                                "spec": {
+                                  "x": 0,
+                                  "y": 8,
+                                  "width": 24,
+                                  "height": 8,
+                                  "element": {
+                                    "kind": "ElementReference",
+                                    "name": "panel-90"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "kind": "RowsLayoutRow",
+                      "spec": {
+                        "title": "应用进程 · HTTP",
                         "collapse": false,
                         "layout": {
                           "kind": "GridLayout",
@@ -10301,7 +12017,7 @@
                     {
                       "kind": "RowsLayoutRow",
                       "spec": {
-                        "title": "最近访问",
+                        "title": "应用进程 · 最近访问",
                         "collapse": false,
                         "layout": {
                           "kind": "GridLayout",
@@ -10328,7 +12044,7 @@
                     {
                       "kind": "RowsLayoutRow",
                       "spec": {
-                        "title": "HTTP 趋势 · 5 分钟滚动",
+                        "title": "应用进程 · HTTP 趋势",
                         "collapse": false,
                         "layout": {
                           "kind": "GridLayout",

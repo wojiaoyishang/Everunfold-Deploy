@@ -27,6 +27,7 @@ def snapshot_backend(source, target):
             shutil.copytree(
                 path,
                 target / name,
+                symlinks=True,
                 ignore=shutil.ignore_patterns(".venv", "__pycache__", "*.pyc"),
             )
         elif path.exists():

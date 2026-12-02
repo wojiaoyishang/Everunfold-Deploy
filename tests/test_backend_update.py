@@ -470,3 +470,15 @@ def test_frontend_rebuild_reuses_the_pinned_backend_worktree(existing_deployment
     assert operations.backend_directory(deploy.store, built) == backend
     assert read(deploy.store.var / "active.yaml") == active
     assert seen == [("frontend",)]
+
+
+def test_full_snapshot_keeps_plugin_asset_symlinks_non_public(tmp_path):
+    source = tmp_path / "source"
+    plugin = source / "app/plugins/example"
+    private = put(plugin / ".local/muse.db", "private")
+    assets = plugin / "assets"
+    assets.mkdir()
+    (assets / "leak.pdf").symlink_to(private)
+    output = tmp_path / "release"
+    operations.snapshot_backend(source, output)
+    assert (output / "app/plugins/example/assets/leak.pdf").is_symlink()

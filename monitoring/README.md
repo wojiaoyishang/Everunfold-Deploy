@@ -113,3 +113,11 @@ docker compose -p everunfold-observability -f compose.frontend-logs.yaml up -d
 ## 后端插件指标
 
 后端类插件可选实现异步 metrics(context)，返回至多 50 个 app.core.monitor_metrics.PluginMetric。支持 gauge、counter 和声明式键值标签。名称自动放在 everunfold_plugin_<插件 ID>_ 命名空间内。仅已部署且启用的插件会进入后台采集，各插件超时或出错会单独跳过。证书指标可由反代或以后接入的提供方负责。
+
+### 公网入口访问日志
+
+在每台实际代理 Everunfold 流量的 Nginx 或 OpenResty 上，将 `edge-access.nginx.conf` 纳入 `http` 配置，并在对应的 `server` 中添加一条访问日志指令。前端使用 `access_log /www/everunfold-access/frontend.log everunfold_edge;`，API 使用 `access_log /www/everunfold-access/backend.log everunfold_edge;`。保留站点原有的日志指令。若某个 location 单独配置了 access_log，在该处也启用相应指令。仅部署前端的节点只需启用前端日志。
+
+创建专用目录并配置轮转，在轮转后让代理重新打开日志。将宿主机上对应目录设置为 `EDGE_LOG_DIR`，沿用当前采集器的 `MONITOR_HOST` 和私有 `LOKI_PUSH_URL`，执行 `docker compose -p everunfold-edge -f compose.edge-logs.yaml up -d`。采集进度保存在独立卷，目录挂载支持日志轮转。只有持有这两个文件的入口节点需要部署此服务。
+
+在 Grafana Explore 查询 `{job="everunfold-edge"} | json`。使用 `side="frontend"` 或 `side="backend"` 筛选站点。包括正常访问、代理在转发前拒绝的请求和客户端断开产生的 499。每行保留请求方法、路径、HTTP 状态、发出的字节数与入口总耗时。路径排除查询字符串，工作区资源的租约路径会被隐藏。`peer` 是直接连接代理的地址，`client_ip` 是该代理按其现有可信来源配置识别的地址。客户端地址和 URL 均不建 Loki 索引标签。

@@ -1,0 +1,19 @@
+services:
+  edge-logs:
+    image: grafana/alloy:v1.22.0
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      MONITOR_HOST: ${MONITOR_HOST:?Set the host label used by the application collector}
+      LOKI_PUSH_URL: ${LOKI_PUSH_URL:?Set the existing private Loki push URL}
+    command:
+      - run
+      - --server.http.listen-addr=127.0.0.1:12347
+      - --storage.path=/var/lib/alloy
+      - /etc/alloy/edge.alloy
+    volumes:
+      - ./edge-access.alloy:/etc/alloy/edge.alloy:ro
+      - ${EDGE_LOG_DIR:?Set the public proxy's Everunfold access log directory}:/var/log/everunfold:ro
+      - edge-log-positions:/var/lib/alloy
+volumes:
+  edge-log-positions:

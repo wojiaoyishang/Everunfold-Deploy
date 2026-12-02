@@ -1,0 +1,36 @@
+// Only the two dedicated JSON files produced by Everunfold's public virtual hosts.
+local.file_match "edge" {
+  path_targets = [
+    { __path__ = "/var/log/everunfold/frontend.log", side = "frontend" },
+    { __path__ = "/var/log/everunfold/backend.log", side = "backend" },
+  ]
+}
+
+loki.source.file "edge" {
+  targets    = local.file_match.edge.targets
+  forward_to = [loki.process.edge.receiver]
+}
+
+loki.process "edge" {
+  stage.json {
+    expressions    = { event_time = "timestamp" }
+    drop_malformed = true
+  }
+  stage.timestamp {
+    source = "event_time"
+    format = "Unix"
+  }
+  stage.static_labels {
+    values = { job = "everunfold-edge", service_name = "everunfold-edge", host = sys.env("MONITOR_HOST") }
+  }
+  stage.label_drop {
+    values = ["filename"]
+  }
+  forward_to = [loki.write.collector.receiver]
+}
+
+loki.write "collector" {
+  endpoint {
+    url = sys.env("LOKI_PUSH_URL")
+  }
+}

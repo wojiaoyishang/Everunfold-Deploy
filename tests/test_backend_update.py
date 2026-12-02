@@ -178,7 +178,12 @@ def test_update_backend_pins_code_and_preserves_the_running_frontend(
     preflight, plugins, prepare = [args for kind, args in deploy.events if kind == "temporary"]
     assert preflight[-2:] == [deploy.active["image"], "check"]
     assert prepare[-2:] == [deploy.active["image"], "prepare"]
-    assert plugins[-3:] == [deploy.active["image"], "-m", "tools.register_backend_plugins"]
+    assert plugins[-4:] == [
+        deploy.active["image"],
+        "-m",
+        "tools.register_backend_plugins",
+        "--deployment",
+    ]
     assert "--apply" not in plugins
     stop = ["docker", "stop", "--time", "40", deploy.container["Id"]]
     assert deploy.events.index(("temporary", plugins)) < deploy.events.index(("docker", stop))
@@ -363,7 +368,7 @@ def test_dependency_change_refuses_backend_update_before_touching_running_versio
 
 @pytest.mark.parametrize(
     ("command", "message"),
-    [("check", "需要迁移"), ("tools.register_backend_plugins", "插件声明无法加载")],
+    [("check", "需要迁移"), ("tools.register_backend_plugins", "插件预检容器启动失败")],
 )
 def test_preflight_failure_does_not_stop_or_replace_live_container(
     existing_deployment, monkeypatch, command, message
@@ -372,8 +377,9 @@ def test_preflight_failure_does_not_stop_or_replace_live_container(
     checked = []
 
     def temporary(_, args):
-        checked.append(args[-1])
-        if args[-1] == command:
+        operation = args[-2] if args[-1] == "--deployment" else args[-1]
+        checked.append(operation)
+        if operation == command:
             raise ValueError(message)
 
     monkeypatch.setattr(operations, "temporary", temporary)

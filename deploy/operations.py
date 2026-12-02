@@ -505,6 +505,7 @@ def update_backend(store):
             image,
             "-m",
             "tools.register_backend_plugins",
+            "--deployment",
         ],
     )
     write(directory / "release.yaml", candidate)

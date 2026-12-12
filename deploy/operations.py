@@ -17,6 +17,8 @@ from backend_snapshots import (
     backend_directory,
     cleanup_legacy_backend_snapshot,
     copy_local_backend_plugins,
+    plugin_tree_digest,
+    prune_backend_worktrees,
     snapshot_backend,
     valid_release_id,
 )
@@ -317,6 +319,57 @@ def build_frontend_plugins(store):
             execute([sys.executable, stage_tool, Path(stage) / "plugins", data])
 
 
+def require_running_release(store, release):
+    d = store.doc["deployment"]
+    if not valid_release_id(release.get("release")) or not release.get("image"):
+        raise ValueError("运行版本记录无效，请先重新启动已构建版本。")
+    container = deployment_container(store)
+    if not container or not (container.get("State") or {}).get("Running"):
+        raise ValueError("请先启动此部署的容器。")
+    if container.get("Image") != require_image(release["image"]):
+        raise ValueError("运行容器与记录的发布镜像不一致，请先重新启动已构建版本。")
+    mounts = {
+        item["Destination"]: Path(item["Source"]).resolve()
+        for item in container.get("Mounts", [])
+        if item.get("Source") and item.get("Destination")
+    }
+    expected = {
+        "/workspace/backend": backend_directory(store, release),
+        "/workspace/frontend": store.var / "releases" / release["release"] / "frontend",
+        "/config": store.runtime,
+        **{f"/data/{role}": Path(d[f"{role}_data"]) for role in ("backend", "frontend")},
+    }
+    if any(mounts.get(name) != path.resolve() for name, path in expected.items()):
+        raise ValueError("运行容器与保存的发布或挂载配置不一致，请先重新启动已构建版本。")
+    return container
+
+
+def record_ready(store, release):
+    path = store.var / "ready.yaml"
+    previous = read(path)
+    if previous != release:
+        if previous:
+            write(store.var / "rollback.yaml", previous)
+        write(path, release)
+
+
+def native_frontend_running(frontend, data):
+    # Support both systemd and foreground supervisors, including existing installations.
+    expected_data = os.fsencode("EVERUNFOLD_DATA_DIR=" + str(data))
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            if (process / "cwd").readlink() != frontend:
+                continue
+            arguments = (process / "cmdline").read_bytes().split(b"\0")
+            if b"tools/plugins/run.mts" not in arguments or b"start" not in arguments:
+                continue
+            if expected_data in (process / "environ").read_bytes().split(b"\0"):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def hot_update_frontend(store):
     d = store.doc["deployment"]
     data = Path(d["frontend_data"]).resolve()
@@ -330,15 +383,9 @@ def hot_update_frontend(store):
             if active.get("mode") != "docker" or not active.get("release"):
                 raise ValueError("请先按当前部署方式启动服务。")
             release_id = active["release"]
-            container = deployment_container(store)
-            if not container or not (container.get("State") or {}).get("Running"):
-                raise ValueError("请先启动此部署的容器。")
-            if not any(
-                item.get("Destination") == "/data/frontend"
-                and Path(item.get("Source", "")).resolve() == data
-                for item in container.get("Mounts", [])
-            ):
-                raise ValueError("运行中的容器使用其他前端数据目录，请核对保存的配置。")
+            container = require_running_release(store, active)
+            if not is_ready(store, container["Id"]):
+                raise ValueError("当前运行版本尚未就绪，请稍后重试热更新。")
             with script.open("rb") as program:
                 execute(
                     [
@@ -364,6 +411,8 @@ def hot_update_frontend(store):
                 raise ValueError("请先通过向导启动前端，生成运行布局。")
             if Path(layout.get("frontend_data", "")).resolve() != data:
                 raise ValueError("运行布局使用其他前端数据目录，请核对保存的配置。")
+            if not native_frontend_running(frontend, data) or not is_ready(store, None):
+                raise ValueError("运行布局与就绪的前端进程不一致，请核对并启动当前实例。")
             release_id = frontend.parent.name
             execute(
                 [layout["node"], "--import", "tsx", script, str(data)],
@@ -430,24 +479,10 @@ def update_backend(store):
         raise ValueError("正在使用的后端或前端产物已缺失，请先执行完整构建。")
 
     ensure_docker()
-    container = deployment_container(store)
-    if not container or not (container.get("State") or {}).get("Running"):
-        raise ValueError("请先启动此部署的容器。")
-    if container.get("Image") != require_image(image):
-        raise ValueError("运行容器与记录的发布镜像不一致，请先重新启动已构建版本。")
-    mounts = {
-        item["Destination"]: Path(item["Source"]).resolve()
-        for item in container.get("Mounts", [])
-        if item.get("Source") and item.get("Destination")
-    }
-    expected = {
-        "/workspace/backend": active_backend,
-        "/workspace/frontend": frontend,
-        "/config": store.runtime,
-        **{f"/data/{role}": Path(d[f"{role}_data"]) for role in ("backend", "frontend")},
-    }
-    if any(mounts.get(name) != path.resolve() for name, path in expected.items()):
-        raise ValueError("运行容器与保存的发布或挂载配置不一致，请先重新启动已构建版本。")
+    running = require_running_release(store, active)
+    # Seed healthy history on the first update from an older setup only after a real probe.
+    if not (store.var / "ready.yaml").exists() and is_ready(store, running["Id"]):
+        record_ready(store, active)
     if (
         any(read(store.path_for(role)) != store.doc[role] for role in ("backend", "frontend"))
         or not (store.runtime / "runtime.yaml").is_file()
@@ -462,60 +497,73 @@ def update_backend(store):
     revision = execute(["git", "-C", source, "rev-parse", "HEAD"], capture=True)
     directory = release_directory(store)
     backend = directory / "backend"
-    execute(["git", "-C", source, "worktree", "add", "--detach", backend, revision])
-    require_source_files("backend", backend)
-    for name in ("pyproject.toml", "uv.lock"):
-        if (
-            not (active_backend / name).is_file()
-            or not (backend / name).is_file()
-            or (backend / name).read_bytes() != (active_backend / name).read_bytes()
-        ):
-            raise ValueError(
-                f"后端依赖输入 {name} 与当前版本不同，请执行 ./setup.sh --docker build。"
-            )
-    local = copy_local_backend_plugins(source, backend, active_backend, active)
-    candidate = {
-        **active,
-        "backend_release": directory.name,
-        "revisions": {**active.get("revisions", {}), "backend": revision},
-        "dirty": {**active.get("dirty", {}), "backend": bool(local)},
-        "local_backend_plugins": local,
-    }
-
-    print("[backend] 检查候选版本的数据库、Redis 和插件；当前容器继续运行。", flush=True)
     try:
-        runtime_action(store, candidate, "check")
-    except ValueError:
-        print(
-            "[backend] 预检未通过，未切换容器。若需要迁移，请先完整构建候选版本，"
-            "再备份并显式执行 migrate、start。",
-            flush=True,
+        execute(["git", "-C", source, "worktree", "add", "--detach", backend, revision])
+        require_source_files("backend", backend)
+        for name in ("pyproject.toml", "uv.lock"):
+            if (
+                not (active_backend / name).is_file()
+                or not (backend / name).is_file()
+                or (backend / name).read_bytes() != (active_backend / name).read_bytes()
+            ):
+                raise ValueError(
+                    f"后端依赖输入 {name} 与当前版本不同，请执行 ./setup.sh --docker build。"
+                )
+        local = copy_local_backend_plugins(source, backend, active_backend, active)
+        candidate = {
+            **active,
+            "backend_release": directory.name,
+            "revisions": {**active.get("revisions", {}), "backend": revision},
+            "dirty": {**active.get("dirty", {}), "backend": bool(local)},
+            "local_backend_plugins": local,
+            "local_backend_digests": {
+                name: plugin_tree_digest(backend / "app/plugins" / name) for name in local
+            },
+        }
+
+        write(directory / "release.yaml", candidate)
+        print("[backend] 检查候选版本的数据库、Redis 和插件；当前容器继续运行。", flush=True)
+        try:
+            runtime_action(store, candidate, "check")
+        except ValueError:
+            print(
+                "[backend] 预检未通过，未切换容器。若需要迁移，请先完整构建候选版本，"
+                "再备份并显式执行 migrate、start。",
+                flush=True,
+            )
+            raise
+        temporary(
+            d,
+            [
+                "--user",
+                d["uid"] + ":" + d["gid"],
+                "--workdir",
+                "/workspace/backend",
+                "--entrypoint",
+                "/opt/backend/venv/bin/python",
+                *mount(backend, "/workspace/backend", True),
+                image,
+                "-m",
+                "tools.register_backend_plugins",
+                "--deployment",
+            ],
         )
+    except (OSError, ValueError, KeyboardInterrupt):
+        prune_backend_worktrees(store, active, only=directory)
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
         raise
-    temporary(
-        d,
-        [
-            "--user",
-            d["uid"] + ":" + d["gid"],
-            "--workdir",
-            "/workspace/backend",
-            "--entrypoint",
-            "/opt/backend/venv/bin/python",
-            *mount(backend, "/workspace/backend", True),
-            image,
-            "-m",
-            "tools.register_backend_plugins",
-            "--deployment",
-        ],
-    )
-    write(directory / "release.yaml", candidate)
     print(f"[backend] 启动后端提交 {revision}，复用运行镜像及前端产物 {version}。", flush=True)
+    prior_rollback = read(store.var / "rollback.yaml")
     start(store, candidate, preserve_frontend_plugins=True)
     if not previous_build or previous_build == active:
         write(built_path, candidate)
     else:
         print("[backend] 已保留此前构建、尚未启动的版本；start 仍会启动该版本。", flush=True)
     cleanup_legacy_backend_snapshot(store, active, candidate)
+    if prior_rollback and prior_rollback != active:
+        cleanup_legacy_backend_snapshot(store, prior_rollback, candidate)
+    prune_backend_worktrees(store, candidate)
 
 
 def resolve_deployment_networks(store, release):
@@ -727,6 +775,8 @@ def stop(store):
         # bypass the ownership check between inspect and stop/remove.
         execute(["docker", "stop", "--time", "40", existing["Id"]])
         execute(["docker", "rm", existing["Id"]])
+    # Preserve the last verified release if preparing the replacement fails.
+    (store.var / "active.yaml").unlink(missing_ok=True)
 
 
 def follow_logs(store):
@@ -809,6 +859,9 @@ def restart_container(store):
     container = existing["Id"]
     execute(["docker", "restart", "--time", "45", container])
     wait_until_ready(store, container)
+    release = read(store.var / "active.yaml")
+    if release and require_running_release(store, release)["Id"] == container:
+        record_ready(store, release)
 
 
 def start(store, release, *, initialize=False, foreground=False, preserve_frontend_plugins=False):
@@ -828,7 +881,10 @@ def start(store, release, *, initialize=False, foreground=False, preserve_fronte
     console = store.doc["frontend"]["application"].get("nodes_monitor", {})
     if console.get("allowed_peer_ips") or d.get("EVERUNFOLD_NETWORK_INPUT_CONSOLE_PEERS"):
         schema = directory / "frontend/src/core/config/schema.ts"
-        if not schema.is_file() or "EVERUNFOLD_FRONTEND_NODES_ALLOWED_PEERS" not in schema.read_text():
+        if (
+            not schema.is_file()
+            or "EVERUNFOLD_FRONTEND_NODES_ALLOWED_PEERS" not in schema.read_text()
+        ):
             raise ValueError("当前前端产物不支持节点控制台来源限制，请先完整构建一次。")
     if store.doc["backend"]["environment"].get("EVERUNFOLD_METRICS_TOKEN") and (
         not (backend_directory(store, release) / "app/entrypoints/serve_api.py").is_file()
@@ -869,64 +925,72 @@ def start(store, release, *, initialize=False, foreground=False, preserve_fronte
         ):
             publish_plugins(directory / "plugins", plugins)
             marker.unlink(missing_ok=True)
+        if not foreground:
+            if d["mode"] == "docker":
+                args = [
+                    "--name",
+                    d["container"],
+                    "--restart",
+                    "unless-stopped",
+                    "--stop-timeout",
+                    "45",
+                    "--label",
+                    "org.everunfold.deployment=" + str(store.path),
+                    *runtime_mounts(store, release),
+                ]
+                for role, key in (("backend", "API_PORT"), ("frontend", "FRONTEND_PORT")):
+                    host = addresses[0][role]
+                    if host:
+                        host = f"[{host}]" if ":" in host else host
+                        mapping = (
+                            f"{host}:{d[role + '_port']}:{store.doc[role]['environment'][key]}"
+                        )
+                        args += ["-p", mapping]
+                        print(f"[start] {role} 宿主映射 {mapping}", flush=True)
+                container = docker_create(d, [*args, release["image"], "serve"])
+                execute(["docker", "start", container])
+            else:
+                install_unit(store)
+            write(store.var / "active.yaml", release)
     if foreground:
         runtime_action(store, release, "serve")
         return
-    if d["mode"] == "docker":
-        args = [
-            "--name",
-            d["container"],
-            "--restart",
-            "unless-stopped",
-            "--stop-timeout",
-            "45",
-            "--label",
-            "org.everunfold.deployment=" + str(store.path),
-            *runtime_mounts(store, release),
-        ]
-        for role, key in (("backend", "API_PORT"), ("frontend", "FRONTEND_PORT")):
-            host = addresses[0][role]
-            if host:
-                host = f"[{host}]" if ":" in host else host
-                mapping = f"{host}:{d[role + '_port']}:{store.doc[role]['environment'][key]}"
-                args += ["-p", mapping]
-                print(f"[start] {role} 宿主映射 {mapping}", flush=True)
-        container = docker_create(d, [*args, release["image"], "serve"])
-        execute(["docker", "start", container])
-    else:
-        install_unit(store)
-    write(store.var / "active.yaml", release)
     wait_until_ready(store, container)
+    record_ready(store, release)
+
+
+def is_ready(store, container):
+    if container is not None:
+        result = subprocess.run(
+            [
+                "docker",
+                "exec",
+                container,
+                "python",
+                "/opt/everunfold/deploy/runtime.py",
+                "health",
+            ],
+            capture_output=True,
+        )
+    else:
+        result = subprocess.run(
+            [
+                sys.executable,
+                ROOT / "deploy/runtime.py",
+                "health",
+                "--layout",
+                store.runtime / "runtime.yaml",
+            ],
+            capture_output=True,
+        )
+    return result.returncode == 0
 
 
 def wait_until_ready(store, container=None):
     print("[start] 服务已启动，等待两端就绪…", flush=True)
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
-        if container is not None:
-            result = subprocess.run(
-                [
-                    "docker",
-                    "exec",
-                    container,
-                    "python",
-                    "/opt/everunfold/deploy/runtime.py",
-                    "health",
-                ],
-                capture_output=True,
-            )
-        else:
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    ROOT / "deploy/runtime.py",
-                    "health",
-                    "--layout",
-                    store.runtime / "runtime.yaml",
-                ],
-                capture_output=True,
-            )
-        if result.returncode == 0:
+        if is_ready(store, container):
             print("[ready] 前端与后端 /health/ready 均通过。", flush=True)
             return
         time.sleep(2)

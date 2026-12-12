@@ -113,6 +113,7 @@ def existing_deployment(configured, tmp_path, monkeypatch):
     monkeypatch.delenv("FRONTEND_WORKERS", raising=False)
     monkeypatch.setattr(operations, "execute", execute)
     monkeypatch.setattr(operations, "deployment_container", lambda _: container)
+    monkeypatch.setattr(operations, "is_ready", lambda *_: True)
     monkeypatch.setattr(operations, "ensure_networks", lambda _: None)
     monkeypatch.setattr(operations, "resolve_deployment_networks", lambda *_: ports)
     monkeypatch.setattr(operations, "temporary", lambda _, args: events.append(("temporary", args)))
@@ -171,7 +172,8 @@ def test_update_backend_pins_code_and_preserves_the_running_frontend(
     assert deploy.media.read_text() == "existing media"
     assert read(marker) == ({"release": deploy.active["release"]} if has_pending_build else {})
     assert (deploy.frontend / ".next/BUILD_ID").read_text() == "current frontend"
-    assert not deploy.backend.exists()
+    assert deploy.backend.is_dir()  # confirmed healthy predecessor is kept for rollback
+    assert read(store.var / "rollback.yaml") == deploy.active
     assert read(deploy.backend.parent / "release.yaml") == deploy.active
     assert unrelated.read_text() == "other release"
 
@@ -388,6 +390,8 @@ def test_preflight_failure_does_not_stop_or_replace_live_container(
 
     assert checked[-1] == command
     assert "prepare" not in checked
+    assert [p.name for p in (deploy.store.var / "releases").iterdir()] == ["live"]
+    assert len(git(deploy.source, "worktree", "list", "--porcelain").split("worktree ")) == 2
     assert all(kind != "docker" or args[1] != "stop" for kind, args in deploy.events)
     assert read(deploy.store.var / "active.yaml") == deploy.active
     assert read(deploy.store.var / "built.yaml") == deploy.active
@@ -423,10 +427,12 @@ def test_unready_backend_is_not_promoted_to_default_start(existing_deployment, m
     def not_ready(*args):
         raise ValueError("测试候选未就绪")
 
+    write(deploy.store.var / "ready.yaml", deploy.active)
     monkeypatch.setattr(operations, "wait_until_ready", not_ready)
     with pytest.raises(ValueError, match="测试候选未就绪"):
         operations.update_backend(deploy.store)
 
+    assert read(deploy.store.var / "ready.yaml") == deploy.active
     # Active describes the container that was started, not whether it passed health checks.
     active = read(deploy.store.var / "active.yaml")
     assert active["revisions"]["backend"] == deploy.revision
@@ -505,3 +511,82 @@ def test_full_plugin_publish_replaces_mutable_files_and_keeps_compiled_entries(t
     operations.publish_plugins(release, installed)
     assert not (installed / "example/assets/files/guide.pdf").exists()
     assert old_entry.is_file()
+
+
+def test_cleanup_retains_ready_rollback_and_unapplied_backend_build(existing_deployment):
+    deploy = existing_deployment
+    store = deploy.store
+    put(deploy.source / "app/plugins/private/plugin.py", "# untracked local plugin")
+    write(store.var / "ready.yaml", deploy.active)
+    releases = []
+
+    def update():
+        operations.update_backend(store)
+        release = read(store.var / "active.yaml")
+        assert read(store.var / "ready.yaml") == release
+        backend = operations.backend_directory(store, release)
+        for mount in deploy.container["Mounts"]:
+            if mount["Destination"] == "/workspace/backend":
+                mount["Source"] = str(backend)
+        releases.append(release)
+        return backend
+
+    pending = update()
+    assert read(store.var / "rollback.yaml") == deploy.active
+    assert deploy.backend.is_dir()
+    write(store.var / "built.yaml", {**releases[0], "release": "pending-frontend"})
+    old = update()
+    again = update()
+    newest = update()
+    assert read(store.var / "rollback.yaml") == releases[-2]
+    assert pending.is_dir() and again.is_dir() and newest.is_dir()
+    assert not old.parent.exists()
+    assert not deploy.backend.exists()  # legacy copy becomes unreferenced after a later success
+    assert str(old) not in git(deploy.source, "worktree", "list", "--porcelain")
+    assert (pending / "app/plugins/private/plugin.py").is_file()
+
+
+def test_cleanup_preserves_modified_or_locked_or_unknown_worktree(existing_deployment):
+    deploy = existing_deployment
+    store = deploy.store
+    dirs = []
+    for n in range(6):
+        directory = store.var / "releases" / f"20261212T12000{n}-abcdef"
+        target = directory / "backend"
+        directory.mkdir()
+        git(deploy.source, "worktree", "add", "--detach", target, "HEAD")
+        dirs.append(directory)
+    put(dirs[0] / "backend/app/plugins/committed/plugin.py", "# keep local edits")
+    put(dirs[1] / "backend/config.yaml", "ignored local file")
+    git(deploy.source, "worktree", "lock", dirs[2] / "backend")
+    put(dirs[3] / "unidentified", "other files")
+    put(dirs[4] / "release.yaml", "mode: docker")  # unknown manifest
+    operations.prune_backend_worktrees(store, deploy.active)
+    assert all((p / "backend/.git").is_file() for p in dirs[:5])
+    assert not dirs[5].exists()  # old clean, detached candidate before manifest creation
+
+
+def test_legacy_private_worktrees_only_pruned_if_source_contents_match(existing_deployment):
+    deploy = existing_deployment
+    plugin = Path("app/plugins/private")
+    put(deploy.source / plugin / "plugin.py", "# known\n")
+    put(deploy.source / plugin / ".local/credentials", "ignored by copy")
+    candidates = []
+    for n, contents in enumerate(["# known\n", "# older or locally edited\n"]):
+        directory = deploy.store.var / "releases" / f"20261212T10000{n}-abcdef"
+        directory.mkdir()
+        backend = directory / "backend"
+        git(deploy.source, "worktree", "add", "--detach", backend, "HEAD")
+        put(backend / plugin / "plugin.py", contents)
+        write(
+            directory / "release.yaml",
+            {
+                **deploy.active,
+                "backend_release": directory.name,
+                "local_backend_plugins": ["private"],
+            },
+        )
+        candidates.append(directory)
+    operations.prune_backend_worktrees(deploy.store, deploy.active)
+    assert not candidates[0].exists()
+    assert candidates[1].is_dir()

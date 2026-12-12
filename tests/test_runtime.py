@@ -411,22 +411,40 @@ def test_hot_update_uses_the_running_artifact_with_no_build(configured, monkeypa
     script = Path(settings["frontend_source"]) / "tools/plugins/publish.mjs"
     script.parent.mkdir(parents=True)
     script.write_text("// publisher")
-    release = {"mode": "docker", "release": "current"}
+    release = {"mode": "docker", "release": "current", "image": "everunfold:example"}
     write(store.var / "active.yaml", release)
+    directory = store.var / "releases/current"
+    mounts = [
+        {"Destination": destination, "Source": str(path)}
+        for destination, path in {
+            "/workspace/frontend": directory / "frontend",
+            "/workspace/backend": directory / "backend",
+            "/data/backend": settings["backend_data"],
+            "/data/frontend": data,
+            "/config": store.runtime,
+        }.items()
+    ]
+    mounts[0]["Source"] = str(store.var / "releases/other/frontend")
     container = {
         "Id": "b" * 64,
+        "Image": "image-id",
         "State": {"Running": True},
-        "Mounts": [{"Destination": "/data/frontend", "Source": "/other"}],
+        "Mounts": mounts,
     }
     monkeypatch.setattr(operations, "deployment_container", lambda _: container)
+    monkeypatch.setattr(operations, "require_image", lambda _: "image-id")
+    monkeypatch.setattr(operations, "is_ready", lambda *_: False)
     calls = []
     monkeypatch.setattr(
         operations, "execute", lambda args, *, stdin: calls.append((args, stdin.read()))
     )
-    with pytest.raises(ValueError, match="其他前端数据目录"):
+    with pytest.raises(ValueError, match="挂载配置不一致"):
+        operations.hot_update_frontend(store)
+    mounts[0]["Source"] = str(directory / "frontend")
+    with pytest.raises(ValueError, match="尚未就绪"):
         operations.hot_update_frontend(store)
     assert not calls
-    container["Mounts"][0]["Source"] = str(data)
+    monkeypatch.setattr(operations, "is_ready", lambda *_: True)
     operations.hot_update_frontend(store)
     assert calls[0][0][:6] == [
         "docker",
@@ -604,3 +622,20 @@ def test_start_uses_candidate_mount_and_existing_image(configured, monkeypatch, 
     assert any(value.endswith("new-web/frontend,target=/workspace/frontend") for value in create)
     assert calls[-1] == ["docker", "start", "a" * 64]
     assert read(store.var / "active.yaml") == release
+
+
+def test_native_hot_update_matches_live_process_and_frontend_data(tmp_path):
+    frontend, data = tmp_path / "frontend", tmp_path / "data"
+    frontend.mkdir()
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()", "tools/plugins/run.mts", "start"],
+        cwd=frontend,
+        env={**os.environ, "EVERUNFOLD_DATA_DIR": str(data)},
+        stdin=subprocess.PIPE,
+    )
+    try:
+        assert operations.native_frontend_running(frontend, data)
+        assert not operations.native_frontend_running(frontend, tmp_path / "other")
+    finally:
+        process.communicate(timeout=5)
+    assert not operations.native_frontend_running(frontend, data)

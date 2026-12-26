@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta
+    name="viewport"
+    content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
+  />
+  <title>安装站点 · Everunfold</title>
+  <link rel="stylesheet" href="/setup/style.css" />
+  <script defer src="/setup/app.js"></script>
+  <main>
+    <header>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="M12 6C9 3 5 3 2 4v15c3-1 7-1 10 2 3-3 7-3 10-2V4c-3-1-7-1-10 2v15M5.5 8c1.7 0 2.7.25 3.5.8M15 9l2-2"
+        /></svg
+      >Everunfold <small id="role">安装向导</small>
+    </header>
+    <form autocomplete="off">
+      <small id="count">欢迎使用</small>
+      <h1 id="title" tabindex="-1">验证安装身份</h1>
+      <section id="login">
+        <p>按服务器终端提示获取一次性安装码。有效期为 10 分钟。</p>
+        <label
+          >安装码<input
+            type="password"
+            name="unlock"
+            required
+            autocomplete="one-time-code"
+        /></label>
+      </section>
+      <section hidden id="db">
+        <p>使用专用空库。请填写应用实际可以访问的地址。</p>
+        <fieldset>
+          <legend>PostgreSQL</legend>
+          <label>主机<input name="pgHost" required /></label>
+          <label
+            >端口<input
+              name="pgPort"
+              type="number"
+              min="1"
+              max="65535"
+              value="5432"
+              required
+          /></label>
+          <label
+            >数据库名<input name="pgName" value="everunfold" required
+          /></label>
+          <label
+            >用户名<input name="pgUser" value="everunfold" required
+          /></label>
+          <label class="wide"
+            >数据库密码<input type="password" name="pgPassword"
+          /></label>
+        </fieldset>
+        <fieldset>
+          <legend>Redis</legend>
+          <label>主机<input name="redisHost" required /></label>
+          <label
+            >端口<input
+              name="redisPort"
+              type="number"
+              min="1"
+              max="65535"
+              value="6379"
+              required
+          /></label>
+          <label>用户名（可选）<input name="redisUser" /></label>
+          <label>密码<input type="password" name="redisPassword" /></label>
+          <label class="wide inline"
+            ><input type="checkbox" name="redisTLS" value="1" />使用 TLS
+            加密连接 Redis</label
+          >
+        </fieldset>
+      </section>
+      <section hidden id="site">
+        <fieldset>
+          <label>站点名称<input name="title" required maxlength="120" /></label>
+          <label
+            >默认语言<select name="language">
+              <option value="zh-CN">简体中文</option>
+              <option value="en">English</option>
+            </select></label
+          >
+          <label class="wide"
+            >站点时区<input name="zone" value="Asia/Shanghai" required
+          /></label>
+          <label class="wide"
+            >后端 API 地址<input name="api" type="url" required
+          /></label>
+        </fieldset>
+        <fieldset id="frontends">
+          <legend>前端节点</legend>
+          <p class="wide" id="nodeHelp"></p>
+          <label id="local"
+            >本机节点 ID<input
+              name="localNode"
+              required
+              maxlength="64"
+              pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,63}"
+          /></label>
+          <label id="web"
+            >本机网站地址<input name="site" type="url" required
+          /></label>
+          <label id="peers" class="wide" hidden
+            >默认允许的前端来源 IP 或 CIDR<input name="peers"
+          /></label>
+          <div id="planned" class="wide"></div>
+          <button type="button" id="addNode" class="wide">
+            ＋ 添加待邀请前端
+          </button>
+          <p class="wide" id="plannedHelp" hidden>
+            安装后到后端控制台逐台发出邀请，核对接收地址和来源 IP
+            后再授权。未接入的节点不影响启动。
+          </p>
+        </fieldset>
+        <fieldset>
+          <legend>管理员</legend>
+          <label class="wide"
+            >登录名<input
+              name="username"
+              value="admin"
+              autocomplete="username"
+              required
+          /></label>
+          <label
+            >密码<input
+              name="password"
+              type="password"
+              minlength="12"
+              placeholder="至少 12 个字符"
+              required
+              autocomplete="new-password"
+          /></label>
+          <label
+            >再次输入密码<input
+              name="repeat"
+              type="password"
+              minlength="12"
+              required
+              autocomplete="new-password"
+          /></label>
+        </fieldset>
+        <details id="console">
+          <summary>节点控制台与 HTTPS 反代</summary>
+          <p>
+            预填待邀请前端时，请设置独立的后端控制台密码。其余控制台密码可留空自动生成，稍后在终端重设。
+          </p>
+          <fieldset>
+            <label class="wide"
+              >后端控制台密码<input
+                name="consolePassword"
+                type="password"
+                minlength="12"
+                placeholder="至少 12 个字符"
+                autocomplete="new-password"
+            /></label>
+            <label class="wide" id="frontConsole"
+              >前端控制台密码<input
+                name="frontPassword"
+                type="password"
+                minlength="12"
+                placeholder="至少 12 个字符"
+                autocomplete="new-password"
+            /></label>
+            <label class="wide"
+              >直连 HTTPS 反代的来源 IP<input
+                name="proxies"
+                placeholder="多个 IP 用逗号分隔"
+            /></label>
+          </fieldset>
+          <p>
+            使用 HTTPS 时，请填服务实际看到的代理
+            IP。留空时，控制台不接受反代请求。
+          </p>
+        </details>
+      </section>
+      <section hidden id="restore">
+        <p>
+          检测到已有配置。将沿用数据库、密钥、管理员和节点，检查原库的迁移版本。
+        </p>
+        <dl id="current"></dl>
+        <label class="inline"
+          ><input type="checkbox" required />已备份原站并确认接管这份配置</label
+        >
+      </section>
+      <section hidden id="join">
+        <label>前端发布地址<input name="joinSite" type="url" required /></label>
+        <label
+          >配对方式<select name="method">
+            <option value="invite">主站邀请</option>
+            <option value="bundle">导入 Base64 配对</option>
+          </select></label
+        >
+        <div id="invite">
+          <label
+            >后端地址<input
+              name="joinApi"
+              type="url"
+              placeholder="https://api.example.com"
+              required
+          /></label>
+          <label
+            >本机接收地址<input
+              name="receiver"
+              type="url"
+              placeholder="后端任务进程能直达的根地址"
+              required
+          /></label>
+          <label>邀请码<input type="password" name="code" required /></label>
+        </div>
+        <label id="bundle" hidden
+          >配对信息<input name="bundle" type="password" required
+        /></label>
+      </section>
+      <section hidden id="confirm">
+        <p>请在主站节点控制台核对以下信息后确认接入。确认后会自动继续。</p>
+        <dl id="fingerprint"></dl>
+      </section>
+      <section hidden id="link">
+        <p id="node"></p>
+        <label
+          >后端调用此节点的来源 IP 或 CIDR<input name="sources" required
+        /></label>
+        <label
+          >后端内部连接地址（可选）<input
+            type="url"
+            name="internal"
+            placeholder="默认使用后端发布地址"
+        /></label>
+        <details>
+          <summary>前端节点控制台</summary>
+          <fieldset>
+            <label class="wide"
+              >控制台密码<input
+                name="nodePassword"
+                type="password"
+                minlength="12"
+                placeholder="留空自动生成，稍后可在终端重设"
+                autocomplete="new-password"
+            /></label>
+            <label class="wide"
+              >直连 HTTPS 反代的来源 IP<input
+                name="nodeProxies"
+                placeholder="多个 IP 用逗号分隔"
+            /></label>
+          </fieldset>
+        </details>
+      </section>
+      <section hidden id="review">
+        <dl id="results"></dl>
+        <p id="note"></p>
+      </section>
+      <section hidden id="progress">
+        <progress max="4" value="1"></progress>
+        <p id="status" aria-live="polite"></p>
+        <a hidden id="target"></a>
+        <a hidden id="manage">管理前端与邀请</a>
+      </section>
+      <p role="alert" hidden></p>
+      <footer>
+        <button type="button" id="back" hidden>上一步</button
+        ><button type="submit" id="next">继续</button>
+      </footer>
+    </form>
+    <noscript>请允许本地脚本运行以完成安装。</noscript>
+  </main>
+</html>

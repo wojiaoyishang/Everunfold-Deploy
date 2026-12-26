@@ -15,6 +15,7 @@ from operations import (
     ensure_native_service,
     follow_logs,
     hot_update_frontend,
+    is_ready,
     layout_for,
     probe_document,
     rebuild_frontend,
@@ -127,6 +128,10 @@ def main():
             "logs",
             "check",
             "export-node",
+            "install",
+            "versions",
+            "cleanup",
+            "rollback",
         ),
     )
     parser.add_argument("--backend-source", type=Path, help="import 时的后端源码目录")
@@ -135,8 +140,23 @@ def main():
     parser.add_argument("--receiver", help="首次导出时填写前端内部接收器根地址")
     parser.add_argument("--allow-private-http", action="store_true", help="允许使用可信私网 HTTP")
     parser.add_argument("--output", type=Path, help="将配对导出到新的私有 JSON 文件")
+    parser.add_argument("--apply", action="store_true", help="实际清理无引用的版本")
+    parser.add_argument("--keep", type=int, help="最少保留的版本数")
+    parser.add_argument("--release", help="回退到指定版本")
+    parser.add_argument("--host", help="安装服务监听地址，默认 127.0.0.1")
+    parser.add_argument("--port", type=int, help="安装服务端口，默认 3080")
+    parser.add_argument("--origin", help="安装页外部 HTTPS 根地址")
+    parser.add_argument("--foreground", action="store_true", help="原生安装后在前台运行")
     args = parser.parse_args()
     mode = "docker" if args.docker else "native" if args.native else None
+    if (args.apply or args.keep is not None) and args.action != "cleanup":
+        parser.error("--apply 和 --keep 仅用于 cleanup。")
+    if args.release is not None and args.action != "rollback":
+        parser.error("--release 仅用于 rollback。")
+    if (
+        args.foreground or args.host or args.port is not None or args.origin
+    ) and args.action != "install":
+        parser.error("安装参数仅用于 install。")
     if args.action != "export-node" and (
         args.node or args.receiver or args.allow_private_http or args.output
     ):
@@ -175,6 +195,48 @@ def main():
         return
     if args.backend_source or args.frontend_source:
         parser.error("源码参数仅用于 import；其他操作请在向导中设置保存位置。")
+    if args.action in {"versions", "cleanup", "rollback"}:
+        import versions
+
+        with lock(store.var / "operation.lock"):
+            store = Store(store.path)
+            if not store.original or (mode and store.doc["deployment"].get("mode") != mode):
+                raise ValueError("请使用已保存的实例和部署方式。")
+            defaults(store, mode)
+            if args.action == "versions":
+                versions.list_versions(store)
+            elif args.action == "cleanup":
+                versions.cleanup(store, apply=args.apply, keep=args.keep)
+            else:
+                versions.rollback(store, release=args.release)
+        return
+    if args.action == "install":
+        from install_plan import CombinedPlan
+        from web_install import serve
+
+        with lock(store.var / "operation.lock"):
+            plan = CombinedPlan(store, mode)
+            if args.foreground and plan.mode != "native":
+                raise ValueError("--foreground 仅适用于原生安装。")
+            if plan.mode == "native" and not args.foreground:
+                ensure_native_service()
+
+            def launch(session):
+                session.detail = "配置已保存，正在准备前后端和依赖。"
+                candidate = build(store)
+                session.stage = 2
+                session.detail = "构建完成，正在检查数据库并配对首个节点。"
+                start(
+                    store,
+                    candidate,
+                    initialize=plan.kind == "create",
+                    foreground=args.foreground,
+                    on_serving=lambda: session.watch(lambda: is_ready(store, None)),
+                )
+                session.detail = "服务已就绪。请登录后台，发布带图文章验证同步。"
+
+            serve(plan, args.host or "127.0.0.1", args.port or 3080, args.origin, launch)
+        return
     defaults(store, mode)
     if args.action != "configure":
         if not store.path.exists():

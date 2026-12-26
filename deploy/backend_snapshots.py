@@ -187,6 +187,10 @@ def cleanup_legacy_backend_snapshot(store, previous, current):
     if "backend_release" in previous:
         return
     target = backend_directory(store, previous)
+    # New builds have a whole-release inventory. Deleting a subset here would invalidate
+    # that inventory and prevent both rollback and later opt-in cleanup.
+    if (store.var / "inventory" / f"{previous['release']}.yaml").exists():
+        return
     try:
         if (
             store.var != store.root / "var"

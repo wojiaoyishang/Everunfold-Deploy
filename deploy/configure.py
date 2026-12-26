@@ -341,9 +341,11 @@ def configure(store, mode=None):
         "EVERUNFOLD_ADMIN_PASSWORD",
         "admin",
         "初始管理员密码",
-        generated(),
+        "" if be.get("EVERUNFOLD_INSTALL_ADMIN_HASH") else generated(),
         secret=True,
-        valid=lambda s: 12 <= len(s) <= 1024,
+        valid=lambda s: (
+            12 <= len(s) <= 1024 or (not s and bool(be.get("EVERUNFOLD_INSTALL_ADMIN_HASH")))
+        ),
         generate=generated,
         resolve=lambda s: s or generated(),
         group="密钥",
@@ -672,6 +674,13 @@ def configure(store, mode=None):
                         "所选源码目录已有配置，请先点“导入原配置”以沿用原密钥，然后核对并保存。"
                     )
         apply()
+        if initial := getattr(form, "install_environment", None):
+            be.update(initial)
+            be.pop("EVERUNFOLD_ADMIN_PASSWORD", None)
+            be.pop("EVERUNFOLD_SETUP_NODES_PASSWORD", None)
+            fe.pop("EVERUNFOLD_SETUP_FRONTEND_NODES_PASSWORD", None)
+            if planned := getattr(form, "planned_frontends", []):
+                ba["nodes_monitor"]["planned_frontends"] = planned
         store.save(backup=backup)
 
     def import_existing():
@@ -695,7 +704,7 @@ def configure(store, mode=None):
 
         return await asyncio.to_thread(export_node, store.path, node, receiver, allow_private_http)
 
-    return Configuration(
+    form = Configuration(
         "Everunfold · 前后端统一部署",
         fields,
         save=save,
@@ -708,6 +717,7 @@ def configure(store, mode=None):
         notice="同一容器或同一主机内自动配对。数据库与 Redis 由外部提供。",
         import_existing=import_existing,
     )
+    return form
 
 
 def valid_ip(value):

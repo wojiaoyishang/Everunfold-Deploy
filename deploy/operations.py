@@ -107,7 +107,10 @@ def release_directory(store):
 
 
 def save_build(store, directory, manifest):
+    from versions import record_inventory
+
     write(directory / "release.yaml", manifest)
+    record_inventory(store, directory)
     write(store.var / "built.yaml", manifest)
     print("[build] 构建成功；尚未替换运行中的服务。", flush=True)
     return manifest
@@ -124,7 +127,11 @@ def mirror_build_args(settings, *, bootstrap=False):
 
 
 def build_image(store, directory, revisions):
-    context = store.var / "build" / directory.name / "image"
+    with tempfile.TemporaryDirectory(dir=store.var, prefix="image-") as context:
+        return build_image_from_context(store, directory, revisions, Path(context))
+
+
+def build_image_from_context(store, directory, revisions, context):
     (context / "backend").mkdir(parents=True)
     for name in ("pyproject.toml", "uv.lock"):
         shutil.copy2(directory / "backend" / name, context / "backend" / name)
@@ -564,6 +571,9 @@ def update_backend(store):
     if prior_rollback and prior_rollback != active:
         cleanup_legacy_backend_snapshot(store, prior_rollback, candidate)
     prune_backend_worktrees(store, candidate)
+    from versions import auto_cleanup
+
+    auto_cleanup(store)
 
 
 def resolve_deployment_networks(store, release):
@@ -596,7 +606,7 @@ def resolve_deployment_networks(store, release):
     return binds, overrides
 
 
-def layout_for(store, release, addresses=None):
+def layout_for(store, release, addresses=None, *, output=None):
     d = store.doc["deployment"]
     directory = store.var / "releases" / release["release"]
     docker = d["mode"] == "docker"
@@ -623,7 +633,7 @@ def layout_for(store, release, addresses=None):
                 layout["network_environment"] = overrides
             else:
                 layout["tls_proxy_ips"] = overrides["backend"]["EVERUNFOLD_NODES_TLS_PROXY_IPS"]
-    write(store.runtime / "runtime.yaml", layout)
+    write(output or store.runtime / "runtime.yaml", layout)
     return layout
 
 
@@ -864,7 +874,16 @@ def restart_container(store):
         record_ready(store, release)
 
 
-def start(store, release, *, initialize=False, foreground=False, preserve_frontend_plugins=False):
+def start(
+    store,
+    release,
+    *,
+    initialize=False,
+    foreground=False,
+    preserve_frontend_plugins=False,
+    preflight=None,
+    on_serving=None,
+):
     d = store.doc["deployment"]
     directory = store.var / "releases" / release["release"]
     if release.get("mode") != d["mode"]:
@@ -910,6 +929,8 @@ def start(store, release, *, initialize=False, foreground=False, preserve_fronte
         Path(d[role + "_data"]).mkdir(parents=True, exist_ok=True)
     frontend_data = Path(d["frontend_data"])
     with lock(frontend_data / ".plugin-release.lock"):
+        if preflight is not None:
+            preflight(store, release)
         # Stop before re-pairing. A failed prepare leaves the previous release on disk.
         if not foreground:
             stop(store)
@@ -953,10 +974,16 @@ def start(store, release, *, initialize=False, foreground=False, preserve_fronte
                 install_unit(store)
             write(store.var / "active.yaml", release)
     if foreground:
+        if on_serving:
+            on_serving()
         runtime_action(store, release, "serve")
         return
     wait_until_ready(store, container)
     record_ready(store, release)
+    if not preserve_frontend_plugins and preflight is None:
+        from versions import auto_cleanup
+
+        auto_cleanup(store)
 
 
 def is_ready(store, container):

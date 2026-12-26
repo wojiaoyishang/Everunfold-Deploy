@@ -39,6 +39,11 @@ def test_saved_sources_apply_to_image_and_combined_frontend_builder(configured, 
         if capture:
             assert args[:3] == ["docker", "image", "inspect"]
             return "1"
+        context = args[-1]
+        assert all(
+            (context / "docker" / script).is_file()
+            for script in ("apt-mirrors.sh", "uv-sync.sh", "npm-ci.sh")
+        )
         builds.extend(args)
 
     monkeypatch.setattr(operations, "execute", execute)
@@ -58,11 +63,7 @@ def test_saved_sources_apply_to_image_and_combined_frontend_builder(configured, 
     assert builders[0][-2:] == ["build-all", "frontend"]
     for command in builders:
         assert f"{NPM}=https://registry.example.test/npm/" in command
-    context = builds[-1]
-    assert all(
-        (context / "docker" / script).is_file()
-        for script in ("apt-mirrors.sh", "uv-sync.sh", "npm-ci.sh")
-    )
+    assert not builds[-1].exists()
 
 
 def test_profiles_keep_custom_values_inactive_and_default_to_official(configured):

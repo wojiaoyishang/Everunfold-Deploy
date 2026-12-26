@@ -2,7 +2,7 @@
 name = "everunfold-deploy"
 version = "1.0.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["textual==8.2.8", "asyncpg==0.32.0", "redis==6.4.0", "argon2-cffi==25.1.0", "PyYAML==6.0.3"]
+dependencies = ["textual==8.2.8", "asyncpg==0.32.0", "redis==6.4.0", "argon2-cffi==25.1.0", "PyYAML==6.0.3", "tzdata==2026.6"]
 
 [tool.uv]
 package = false

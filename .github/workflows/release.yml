@@ -1,0 +1,138 @@
+name: Build Everunfold release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "New release tag (v1.2.3 or v1.2.3-rc.1)"
+        required: true
+      frontend:
+        description: "Everunfold-Frontend commit (40 hex characters)"
+        required: true
+      backend:
+        description: "Everunfold-Backend commit (40 hex characters)"
+        required: true
+      publish:
+        description: "Publish to GitHub Releases after both builds pass"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ inputs.version }}
+      BACKEND: ${{ inputs.backend }}
+      FRONTEND: ${{ inputs.frontend }}
+      PYTHONDONTWRITEBYTECODE: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+      DOCKER_BUILDKIT: "1"
+    steps:
+      - name: Check inputs
+        shell: bash
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$ ]]
+          [[ "$FRONTEND" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$BACKEND" =~ ^[a-f0-9]{40}$ ]]
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: Deploy
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: wojiaoyishang/Everunfold-Backend
+          ref: ${{ inputs.backend }}
+          path: Backend
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: wojiaoyishang/Everunfold-Frontend
+          ref: ${{ inputs.frontend }}
+          path: Frontend
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.15.1"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Check packaging code and prepare toolchain
+        working-directory: Deploy
+        run: |
+          python -m pip install uv==0.9.0
+          uv run --locked pytest -q tests/test_release_packages.py
+          docker info
+          rsync --version
+      - name: Build packaged Docker and native runtimes
+        working-directory: Deploy
+        run: |
+          uv run --locked python deploy/build_release.py --version "$VERSION" \
+            --backend ../Backend --frontend ../Frontend --output ../dist
+      - name: Install both packages into isolated instances
+        working-directory: Deploy
+        env:
+          EVERUNFOLD_RELEASE_FIXTURE: ../dist
+        run: |
+          uv run --locked pytest -q tests/test_release_packages.py -k actual_release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    if: inputs.publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      FRONTEND: ${{ inputs.frontend }}
+      BACKEND: ${{ inputs.backend }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Check both architectures and publish immutable release assets
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          for arch in amd64 arm64; do
+            manifest="everunfold-linux-$arch.json"
+            jq -e --arg version "$VERSION" --arg arch "linux/$arch" \
+              --arg frontend "$FRONTEND" --arg backend "$BACKEND" --arg deploy "$GITHUB_SHA" \
+              '.version == $version and .platform == $arch and .revisions == {frontend:$frontend,backend:$backend,deploy:$deploy}' "$manifest"
+            for mode in docker native; do
+              digest=$(jq -er --arg mode "$mode" '.packages[$mode].sha256' "$manifest")
+              printf '%s  %s\n' "$digest" "everunfold-$mode-linux-$arch.tar.gz" | sha256sum -c -
+            done
+          done
+          sha256sum everunfold-*.json everunfold-*.tar.gz > SHA256SUMS
+          options=()
+          if [[ "$VERSION" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Everunfold $VERSION" --notes "Frontend $FRONTEND · Backend $BACKEND · Deploy $GITHUB_SHA" \
+            "${options[@]}" SHA256SUMS everunfold-*.json everunfold-*.tar.gz

@@ -142,3 +142,30 @@ def test_failed_switch_uses_ready_and_missing_release_refuses_rollback(configure
     with pytest.raises(ValueError, match="无法确认版本记录"):
         versions.rollback(store, "unknown")
     assert calls == [ready]
+
+
+def test_build_stops_before_staging_when_free_space_is_low(configured, monkeypatch, capsys):
+    store = configured()
+    old, release = build(store, 1)
+    usage = versions.shutil.disk_usage(store.var)
+    monkeypatch.setattr(versions.shutil, "disk_usage", lambda path: usage._replace(free=1024**2))
+    monkeypatch.setenv("EVERUNFOLD_MIN_FREE_MIB", "256")
+    with pytest.raises(ValueError, match="空间不足"):
+        operations.release_directory(store)
+    assert "256 MiB" in capsys.readouterr().out
+    assert list(old.parent.iterdir()) == [old]
+    assert read(store.var / "built.yaml") == release
+
+
+def test_unstarted_builds_do_not_displace_recent_healthy_releases(configured):
+    store = configured()
+    folders = []
+    for n in range(8):
+        folder, release = build(store, n)
+        folders.append(folder)
+        if n < 4:
+            operations.record_ready(store, release)
+    versions.cleanup(store, apply=True, keep=3)
+    assert [p.name for p in folders if not p.exists()] == [folders[0].name, folders[4].name]
+    write(store.var / "ready-history.yaml", {"releases": ["/bad"]})
+    assert versions.cleanup(store, apply=True, keep=1) == 0

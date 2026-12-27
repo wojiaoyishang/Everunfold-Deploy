@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import stat
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -15,6 +16,69 @@ from storage import read, write
 
 POINTERS = {"active": "已启动", "ready": "已就绪", "rollback": "可回退", "built": "已构建"}
 OWN_ID = re.compile(r"\d{8}T\d{6}-[a-f0-9]{6}")
+
+
+def disk_space(store, *, building=False):
+    path = store.var / "releases"
+    if path.resolve() != path:
+        raise ValueError("版本根目录异常")
+    while not path.exists():
+        path = path.parent
+    settings = store.doc["deployment"]
+    minimum = os.environ.get("EVERUNFOLD_MIN_FREE_MIB", str(settings.get("min_free_mib", "2048")))
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", minimum):
+        raise ValueError("请使用正整数设置构建前最少可用空间（MiB）。")
+    usage = shutil.disk_usage(path)
+    print(f"[versions] {path} 可用 {_size(usage.free)}，构建前至少需要 {minimum} MiB。")
+    if building and usage.free < int(minimum) * 1024**2:
+        raise ValueError("发布目录空间不足，已停止构建。运行 ./setup.sh cleanup 预览安全清理范围。")
+    if usage.free < max(usage.total * 0.15, int(minimum) * 2 * 1024**2):
+        print("[versions] 发布目录可用空间偏低，请检查版本、缓存及磁盘占用。")
+
+
+def release_directory(store):
+    disk_space(store, building=True)
+    release = time.strftime("%Y%m%dT%H%M%S", time.gmtime()) + "-" + os.urandom(3).hex()
+    directory = store.var / "releases" / release
+    directory.mkdir(parents=True)
+    print(f"[build] Everunfold {release}；输出目录 {directory}", flush=True)
+    return directory
+
+
+def save_build(store, directory, manifest):
+    write(directory / "release.yaml", manifest)
+    record_inventory(store, directory)
+    write(store.var / "built.yaml", manifest)
+    print("[build] 构建成功；尚未替换运行中的服务。", flush=True)
+    return manifest
+
+
+def _ready_history(store):
+    path = store.var / "ready-history.yaml"
+    if path.is_symlink():
+        raise ValueError("就绪历史记录不能是符号链接")
+    names = read(path).get("releases", [])
+    if not isinstance(names, list) or not all(valid_release_id(name) for name in names):
+        raise ValueError("就绪历史记录无效，请检查 ready-history.yaml")
+    return names
+
+
+def record_ready(store, release):
+    """Remember distinct healthy hosts, even across failed builds and backend-only updates."""
+    path = store.var / "ready.yaml"
+    previous = read(path)
+    if previous != release:
+        if previous:
+            write(store.var / "rollback.yaml", previous)
+        write(path, release)
+    try:
+        names = [release["release"]]
+        if previous:
+            names.append(previous["release"])
+        history = list(dict.fromkeys([*names, *_ready_history(store)]))[:999]
+        write(store.var / "ready-history.yaml", {"releases": history})
+    except (OSError, ValueError) as error:
+        print(f"[versions] 服务已就绪，未能保存版本历史。{error}")
 
 
 def _tree(root, *, allow_git=False):
@@ -132,6 +196,8 @@ def _protected(store, manifests, keep):
             labels[name].append("独立后端工作树")
         for ref in {item["release"], item.get("backend_release", name)} - {name}:
             labels[ref].append(f"被 {name} 引用")
+    for name in _ready_history(store)[:keep]:
+        labels[name].append("近期就绪版本")
     for name in sorted((k for k in manifests if OWN_ID.fullmatch(k)), reverse=True)[:keep]:
         labels[name].append("近期版本")
     for directory in (store.var / "releases").iterdir():
@@ -205,6 +271,7 @@ def _retention(store, keep):
 
 
 def list_versions(store):
+    disk_space(store)
     rows = _scan(store, _retention(store, None))
     for path, release, size, reasons in rows:
         rev = release.get("revisions", {})

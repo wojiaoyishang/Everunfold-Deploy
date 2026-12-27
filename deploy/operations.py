@@ -30,6 +30,7 @@ from probe_image import prepare_context
 from process_tools import build_environment, execute
 from source_checkout import require_source_files, source_revision, update_sources
 from storage import ROOT, lock, read, write
+from versions import auto_cleanup, record_ready, release_directory, save_build
 from worker_capacity import PROCESS_KEYS, capacity_arguments
 
 
@@ -96,24 +97,6 @@ def mount(source, target, readonly=False):
         "--mount",
         f"type=bind,source={source},target={target}" + (",readonly" if readonly else ""),
     ]
-
-
-def release_directory(store):
-    release = time.strftime("%Y%m%dT%H%M%S", time.gmtime()) + "-" + os.urandom(3).hex()
-    directory = store.var / "releases" / release
-    directory.mkdir(parents=True)
-    print(f"[build] Everunfold {release}；输出目录 {directory}", flush=True)
-    return directory
-
-
-def save_build(store, directory, manifest):
-    from versions import record_inventory
-
-    write(directory / "release.yaml", manifest)
-    record_inventory(store, directory)
-    write(store.var / "built.yaml", manifest)
-    print("[build] 构建成功；尚未替换运行中的服务。", flush=True)
-    return manifest
 
 
 def mirror_build_args(settings, *, bootstrap=False):
@@ -351,15 +334,6 @@ def require_running_release(store, release):
     return container
 
 
-def record_ready(store, release):
-    path = store.var / "ready.yaml"
-    previous = read(path)
-    if previous != release:
-        if previous:
-            write(store.var / "rollback.yaml", previous)
-        write(path, release)
-
-
 def native_frontend_running(frontend, data):
     # Support both systemd and foreground supervisors, including existing installations.
     expected_data = os.fsencode("EVERUNFOLD_DATA_DIR=" + str(data))
@@ -571,8 +545,6 @@ def update_backend(store):
     if prior_rollback and prior_rollback != active:
         cleanup_legacy_backend_snapshot(store, prior_rollback, candidate)
     prune_backend_worktrees(store, candidate)
-    from versions import auto_cleanup
-
     auto_cleanup(store)
 
 
@@ -981,8 +953,6 @@ def start(
     wait_until_ready(store, container)
     record_ready(store, release)
     if not preserve_frontend_plugins and preflight is None:
-        from versions import auto_cleanup
-
         auto_cleanup(store)
 
 
